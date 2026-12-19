@@ -3,7 +3,7 @@
 name = "Factory Frontier"
 id = "factoryfrontier"
 version = "1.1.0"
-company = "Tiny Engine"
+company = "NicelyTinned"
 description = "An empty-start factory builder with item logistics and a joule-based electrical grid."
 
 [window]
@@ -12,7 +12,7 @@ height = 540
 vsync = true
 
 [android]
-package = "com.example.factoryfrontier"
+package = "com.nicelytinned.factfrontier"
 version_code = 1
 min_sdk = 24
 target_sdk = 35
