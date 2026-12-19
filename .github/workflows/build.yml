@@ -2,7 +2,7 @@ name: Build Android APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -15,6 +15,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # Package id, app name, version and permissions come from game/project.toml.
+      - name: Apply project.toml to Cargo.toml
+        run: python3 tools/project.py sync
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -61,6 +65,19 @@ jobs:
           cargo apk2 build \
             --lib \
             --release
+
+      - name: Verify APK contents
+        run: |
+          # Luau is C++: if libc++_shared.so is not bundled, the app dies at
+          # launch with "library libc++_shared.so not found".
+          apk=$(ls target/release/apk/*.apk | head -n1)
+          unzip -l "$apk" | grep -E "lib/" || true
+          for abi in arm64-v8a armeabi-v7a; do
+            unzip -l "$apk" | grep -q "lib/$abi/libtiny_engine.so" \
+              || { echo "::error::lib/$abi/libtiny_engine.so missing from APK"; exit 1; }
+            unzip -l "$apk" | grep -q "lib/$abi/libc++_shared.so" \
+              || { echo "::error::lib/$abi/libc++_shared.so missing (needed by Luau); check include_cplusplus_shared"; exit 1; }
+          done
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

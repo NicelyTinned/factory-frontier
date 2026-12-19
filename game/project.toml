@@ -1,0 +1,24 @@
+# Factory Frontier project configuration.
+[app]
+name = "Factory Frontier"
+id = "factoryfrontier"
+version = "1.1.0"
+company = "Tiny Engine"
+description = "An empty-start factory builder with item logistics and a joule-based electrical grid."
+
+[window]
+width = 960
+height = 540
+vsync = true
+
+[android]
+package = "com.example.factoryfrontier"
+version_code = 1
+min_sdk = 24
+target_sdk = 35
+orientation = "landscape"
+targets = ["aarch64-linux-android", "armv7-linux-androideabi"]
+
+[permissions]
+network = false
+audio = true
