@@ -51,8 +51,6 @@ class ProjectTests(unittest.TestCase):
         meta = tomllib.loads(out)["package"]["metadata"]["android"]
         self.assertEqual(meta["package"], "com.whisker.cats")
         self.assertEqual(meta["apk_name"], "space_cats")
-        self.assertEqual(meta["version_code"], 7)
-        self.assertEqual(meta["version_name"], "2.0.1")
         self.assertEqual(meta["application"]["label"], 'Space "Cats"')
         self.assertEqual(meta["application"]["activity"][0]["orientation"], "landscape")
         self.assertEqual([p["name"] for p in meta["uses_permission"]],

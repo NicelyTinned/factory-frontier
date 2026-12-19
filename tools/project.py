@@ -131,8 +131,6 @@ def generate(c: dict) -> str:
            "[package.metadata.android]",
            f"package = {q(an['package'])}",
            f"apk_name = {q(a['id'])}",
-           f"version_code = {an['version_code']}",
-           f"version_name = {q(a['version'])}",
            "build_targets = [" + ", ".join(q(t) for t in an["targets"]) + "]",
            "# Luau is C++; its runtime (libc++_shared.so) must ship inside the APK.",
            "include_cplusplus_shared = true",
