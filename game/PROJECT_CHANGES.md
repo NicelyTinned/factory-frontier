@@ -102,3 +102,28 @@ The source now has 200 or fewer top-level local declarations. Static source, con
 - Updated the project version to 1.3.2 and Android version code to 5 so Android accepts it as an upgrade. The publisher remains NicelyTinned.
 
 Static source/configuration and asset checks are recorded with this delivery. The game runtime/compiler is not installed in this workspace, so a live in-engine test remains unavailable.
+
+
+## v1.3.3
+- Fixed multi-tile production outputs by placing item/fluid output ports on exposed footprint edges. Coal and iron extractors and water pumps can now connect to compatible adjacent pipes on any side, including after rotation.
+- Changed the day/night cycle to a slower 15-minute cycle with linear sunrise and sunset transitions; new factories begin in full morning daylight.
+
+## Factory Frontier 1.4.0 (Tier II and thermal engineering)
+
+**Progression and balance**
+- Added Advanced Industry, Thermal Engineering and Steam Power research with explicit prerequisite chains and tier labels in the shop.
+- Added MKII coal/iron extractors, smelter, item/fluid pipes, wind turbine and electric pole. MKII machines increase output or throughput with higher build costs and power draw; fluid MKII pipe and tank improve thermal retention.
+- Sped up the MK1 coal and iron extractor cycles slightly (2.8 to 2.6 seconds and 3.1 to 2.9 seconds) while keeping the starter economy and starter inventory intact.
+
+**Fluid simulation**
+- Fluid packets now carry saved Celsius temperatures. Cold water, hot water and steam have distinct defaults and packet art.
+- Temperature slowly decays toward 20 C ambient while packets travel and while fluid sits in a tank. Insulated MKII pipes and tanks reduce heat loss. Steam condenses below 55 C; hot water cools into cold water below 42 C.
+- Fluid recipes are supported: Water Extractor, Water Heater and Boiler use the same pipe routing and recipe-buffer system as item recipes.
+- Boiler consumes cold and hot water, producing 125 C steam and a cooled water return. Steam Turbine buffers steam, generates up to 560 W and returns hot condensate to the hot-water circuit.
+- Inspectors show temperature meters for fluid pipes, tanks and steam turbines.
+
+**Art and compatibility**
+- Added ten hand-drawn, native-footprint sprite families with four directional variants: MKII production/power machines, Water Extractor, Water Heater, Boiler and Steam Turbine.
+- Save payload version increased to 5. Existing fluid packets named `water` migrate to `cold_water`; all other old saves receive default temperature values and new building inventory entries without deleting existing buildings or progress.
+- Updated the app version to 1.4.0 and Android version code to 7.
+- Static source, config, sprite, port and catalogue checks are included with this delivery. The game runtime/compiler is not installed in this workspace, so a live in-engine test could not be performed.

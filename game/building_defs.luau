@@ -14,10 +14,28 @@ local function conduitPorts(channel)
     }
 end
 
-local function oneOutput(id, channel, accepts)
-    return {
-        { id = id, role = "output", channel = channel or "item", x = 1, y = 0, side = 0, accepts = accepts },
-    }
+-- Create a valid output port on every exposed edge tile of a building.
+-- Ports sit on the footprint boundary, never inside a multi-tile machine.
+local function perimeterOutputs(id, channel, accepts, width, height)
+    local ports = {}
+    channel = channel or "item"
+    for y = 0, height - 1 do
+        for x = 0, width - 1 do
+            if y == 0 then
+                ports[#ports + 1] = { id = id .. "_north_" .. x, role = "output", channel = channel, x = x, y = y, side = 3, accepts = accepts }
+            end
+            if x == width - 1 then
+                ports[#ports + 1] = { id = id .. "_east_" .. y, role = "output", channel = channel, x = x, y = y, side = 0, accepts = accepts }
+            end
+            if y == height - 1 then
+                ports[#ports + 1] = { id = id .. "_south_" .. x, role = "output", channel = channel, x = x, y = y, side = 1, accepts = accepts }
+            end
+            if x == 0 then
+                ports[#ports + 1] = { id = id .. "_west_" .. y, role = "output", channel = channel, x = x, y = y, side = 2, accepts = accepts }
+            end
+        end
+    end
+    return ports
 end
 
 return {
@@ -43,9 +61,9 @@ return {
             west = "spr/buildings/coal_extractor_west.png", north = "spr/buildings/coal_extractor_north.png",
         },
         color = 0x796c61ff, desc = "A rusty starter machine that extracts coal for selling and research.",
-        category = "Production", size = { w = 3, h = 2 }, machine = "producer", interval = 2.8,
+        category = "Production", size = { w = 3, h = 2 }, machine = "producer", interval = 2.6,
         product = "coal", productChannel = "item", power = { demandW = 38, priority = 3 },
-        ports = oneOutput("coal_out", "item", { "coal" }),
+        ports = perimeterOutputs("coal_out", "item", { "coal" }, 3, 2),
     },
     {
         id = "van_depot", name = "Van Depot MK1", short = "VAN", cost = 75,
@@ -108,8 +126,8 @@ return {
         },
         color = 0x788c77ff, desc = "Extracts iron ore for smelting into metal plates.",
         category = "Production", tech = "metalworks", size = { w = 3, h = 2 }, machine = "producer",
-        interval = 3.1, product = "ore", productChannel = "item", power = { demandW = 46, priority = 3 },
-        ports = oneOutput("ore_out", "item", { "ore" }),
+        interval = 2.9, product = "ore", productChannel = "item", power = { demandW = 46, priority = 3 },
+        ports = perimeterOutputs("ore_out", "item", { "ore" }, 3, 2),
     },
     {
         id = "smelter", name = "Smelter MK1", short = "SM", cost = 155,
@@ -135,8 +153,8 @@ return {
         },
         color = 0x588e9cff, desc = "Pumps water into fluid pipes. Requires Waterworks research.",
         category = "Fluids", tech = "waterworks", size = { w = 2, h = 1 }, machine = "producer",
-        interval = 2.0, product = "water", productChannel = "fluid", power = { demandW = 42, priority = 2 },
-        ports = oneOutput("water_out", "fluid", { "water" }),
+        interval = 2.0, product = "cold_water", productChannel = "fluid", power = { demandW = 42, priority = 2 },
+        ports = perimeterOutputs("water_out", "fluid", { "cold_water" }, 2, 1),
     },
     {
         id = "water_tank", name = "Water Tank MK1", short = "TANK", cost = 85,
@@ -263,6 +281,170 @@ return {
         },
     },
 
+    -- =====================================================================
+    -- TIER II: high-throughput production and thermal processing.
+    -- Fluids are discrete packets with temperatures in Celsius.
+    -- =====================================================================
+    {
+        id = "coal_extractor_mk2", name = "Coal Extractor MK2", short = "C2", cost = 260,
+        texture = "spr/buildings/coal_extractor_mk2.png",
+        textureRotations = {
+            east = "spr/buildings/coal_extractor_mk2_east.png", south = "spr/buildings/coal_extractor_mk2_south.png",
+            west = "spr/buildings/coal_extractor_mk2_west.png", north = "spr/buildings/coal_extractor_mk2_north.png",
+        },
+        color = 0x927353ff, desc = "Twin-head mining rig. Extracts coal much faster, with a heavier power draw.",
+        category = "Production", tier = 2, tech = "advanced_industry", size = { w = 3, h = 2 }, machine = "producer",
+        interval = 1.55, product = "coal", productChannel = "item", power = { demandW = 76, priority = 3 },
+        ports = perimeterOutputs("coal_out", "item", { "coal" }, 3, 2),
+    },
+    {
+        id = "iron_extractor_mk2", name = "Iron Extractor MK2", short = "I2", cost = 320,
+        texture = "spr/buildings/iron_extractor_mk2.png",
+        textureRotations = {
+            east = "spr/buildings/iron_extractor_mk2_east.png", south = "spr/buildings/iron_extractor_mk2_south.png",
+            west = "spr/buildings/iron_extractor_mk2_west.png", north = "spr/buildings/iron_extractor_mk2_north.png",
+        },
+        color = 0x849781ff, desc = "Reinforced dual drill. Delivers ore at nearly twice the MK1 rate.",
+        category = "Production", tier = 2, tech = "advanced_industry", size = { w = 3, h = 2 }, machine = "producer",
+        interval = 1.8, product = "ore", productChannel = "item", power = { demandW = 88, priority = 3 },
+        ports = perimeterOutputs("ore_out", "item", { "ore" }, 3, 2),
+    },
+    {
+        id = "smelter_mk2", name = "Smelter MK2", short = "S2", cost = 380,
+        texture = "spr/buildings/smelter_mk2.png",
+        textureRotations = {
+            east = "spr/buildings/smelter_mk2_east.png", south = "spr/buildings/smelter_mk2_south.png",
+            west = "spr/buildings/smelter_mk2_west.png", north = "spr/buildings/smelter_mk2_north.png",
+        },
+        color = 0xc77b4aff, desc = "A twin-chamber furnace that smelts plates faster, but needs more power.",
+        category = "Production", tier = 2, tech = "advanced_industry", size = { w = 2, h = 1 }, machine = "recipe",
+        power = { demandW = 155, priority = 2 },
+        recipe = { inputs = { ore = 1 }, outputs = { { item = "plate", count = 1, port = "plate_out" } }, seconds = 0.62 },
+        ports = {
+            { id = "ore_in", role = "input", channel = "item", x = 0, y = 0, side = 2, accepts = { "ore" } },
+            { id = "plate_out", role = "output", channel = "item", x = 1, y = 0, side = 0, accepts = { "plate" } },
+        },
+    },
+    {
+        id = "item_pipe_mk2", name = "Item Pipe MK2", short = "IP2", cost = 18,
+        color = 0xa6a18aff, desc = "Polished alloy conduit with faster packet flow.",
+        category = "Logistics", tier = 2, tech = "advanced_industry", size = { w = 1, h = 1 },
+        machine = "pipe", channel = "item", speed = 4.1, ports = conduitPorts("item"),
+    },
+    {
+        id = "fluid_pipe_mk2", name = "Fluid Pipe MK2", short = "FP2", cost = 22,
+        color = 0x6bb6c8ff, desc = "Insulated fluid conduit. Faster flow and lower thermal loss.",
+        category = "Logistics", tier = 2, tech = "advanced_industry", size = { w = 1, h = 1 },
+        machine = "pipe", channel = "fluid", speed = 3.8, thermalInsulation = 0.45, ports = conduitPorts("fluid"),
+    },
+    {
+        id = "wind_turbine_mk2", name = "Wind Turbine MK2", short = "W2", cost = 400,
+        texture = "spr/buildings/wind_turbine_mk2.png",
+        textureRotations = {
+            east = "spr/buildings/wind_turbine_mk2_east.png", south = "spr/buildings/wind_turbine_mk2_south.png",
+            west = "spr/buildings/wind_turbine_mk2_west.png", north = "spr/buildings/wind_turbine_mk2_north.png",
+        },
+        color = 0x91a69eff, desc = "A reinforced rotor with a larger generator and better wind capture.",
+        category = "Power", tier = 2, tech = "advanced_industry", size = { w = 2, h = 3 }, machine = "generator",
+        power = { generateW = 720, wind = true, priority = 0 }, ports = {},
+    },
+    {
+        id = "electric_pole_mk2", name = "Electric Pole MK2", short = "P2", cost = 80,
+        texture = "spr/buildings/electric_pole_mk2.png",
+        textureRotations = {
+            east = "spr/buildings/electric_pole_mk2_east.png", south = "spr/buildings/electric_pole_mk2_south.png",
+            west = "spr/buildings/electric_pole_mk2_west.png", north = "spr/buildings/electric_pole_mk2_north.png",
+        },
+        color = 0xa1a18cff, desc = "Insulated steel distribution pole with 22-tile wire reach.",
+        category = "Power", tier = 2, tech = "advanced_industry", size = { w = 1, h = 1 }, machine = "pole",
+        power = { wireReach = 22, wireColors = 2, priority = 0 }, ports = {},
+    },
+    {
+        id = "water_tank_mk2", name = "Water Tank MK2", short = "T2", cost = 190,
+        texture = "spr/buildings/water_tank_mk2.png",
+        textureRotations = {
+            east = "spr/buildings/water_tank_mk2_east.png", south = "spr/buildings/water_tank_mk2_south.png",
+            west = "spr/buildings/water_tank_mk2_west.png", north = "spr/buildings/water_tank_mk2_north.png",
+        },
+        color = 0x4e91a9ff, desc = "Insulated high-capacity fluid buffer with a readable temperature gauge.",
+        category = "Fluids", tier = 2, tech = "thermal_engineering", size = { w = 1, h = 2 }, machine = "fluid_tank",
+        fluidCapacity = 520, insulation = 0.4,
+        ports = {
+            { id = "fluid_in", role = "input", channel = "fluid", x = 0, y = 0, side = 2 },
+            { id = "fluid_in_b", role = "input", channel = "fluid", x = 0, y = 1, side = 2 },
+        },
+    },
+    {
+        id = "water_extractor", name = "Water Extractor MK1", short = "WELL", cost = 230,
+        texture = "spr/buildings/water_extractor.png",
+        textureRotations = {
+            east = "spr/buildings/water_extractor_east.png", south = "spr/buildings/water_extractor_south.png",
+            west = "spr/buildings/water_extractor_west.png", north = "spr/buildings/water_extractor_north.png",
+        },
+        color = 0x4f9db3ff, desc = "A powered well that draws cold groundwater into fluid pipes.",
+        category = "Fluids", tier = 2, tech = "thermal_engineering", size = { w = 2, h = 2 }, machine = "producer",
+        interval = 1.8, product = "cold_water", productChannel = "fluid",
+        power = { demandW = 58, priority = 2 },
+        ports = perimeterOutputs("cold_water_out", "fluid", { "cold_water" }, 2, 2),
+    },
+    {
+        id = "water_heater", name = "Water Heater MK1", short = "HEAT", cost = 210,
+        texture = "spr/buildings/water_heater.png",
+        textureRotations = {
+            east = "spr/buildings/water_heater_east.png", south = "spr/buildings/water_heater_south.png",
+            west = "spr/buildings/water_heater_west.png", north = "spr/buildings/water_heater_north.png",
+        },
+        color = 0xc17c4aff, desc = "Uses electricity to bootstrap a hot-water loop from cold water.",
+        category = "Fluids", tier = 2, tech = "thermal_engineering", size = { w = 2, h = 1 }, machine = "recipe",
+        power = { demandW = 96, priority = 2 },
+        recipe = { inputs = { cold_water = 1 }, outputs = { { item = "hot_water", count = 1, port = "hot_out", channel = "fluid", temperatureC = 82 } }, seconds = 1.65 },
+        ports = {
+            { id = "cold_in", role = "input", channel = "fluid", x = 0, y = 0, side = 2, accepts = { "cold_water" } },
+            { id = "hot_out", role = "output", channel = "fluid", x = 1, y = 0, side = 0, accepts = { "hot_water" } },
+        },
+    },
+    {
+        id = "boiler", name = "Boiler MK1", short = "BOIL", cost = 480,
+        texture = "spr/buildings/boiler.png",
+        textureRotations = {
+            east = "spr/buildings/boiler_east.png", south = "spr/buildings/boiler_south.png",
+            west = "spr/buildings/boiler_west.png", north = "spr/buildings/boiler_north.png",
+        },
+        color = 0xb86b3fff, desc = "Boils cold water using a hot-water loop. Outputs steam and cooled return water.",
+        category = "Fluids", tier = 2, tech = "thermal_engineering", size = { w = 3, h = 2 }, machine = "recipe",
+        power = { demandW = 188, priority = 3 },
+        recipe = {
+            inputs = { cold_water = 1, hot_water = 1 },
+            outputs = {
+                { item = "steam", count = 1, port = "steam_out", channel = "fluid",
+                    temperatureFromInput = "hot_water", temperatureOffset = 43, temperatureMinC = 75, temperatureMaxC = 125 },
+                { item = "cold_water", count = 1, port = "cold_return", channel = "fluid", temperatureC = 31 },
+            },
+            seconds = 2.7,
+        },
+        ports = {
+            { id = "cold_in", role = "input", channel = "fluid", x = 0, y = 0, side = 2, accepts = { "cold_water" } },
+            { id = "hot_in", role = "input", channel = "fluid", x = 0, y = 1, side = 2, accepts = { "hot_water" } },
+            { id = "steam_out", role = "output", channel = "fluid", x = 2, y = 0, side = 0, accepts = { "steam" } },
+            { id = "cold_return", role = "output", channel = "fluid", x = 2, y = 1, side = 0, accepts = { "cold_water" } },
+        },
+    },
+    {
+        id = "steam_turbine", name = "Steam Turbine MK1", short = "ST", cost = 620,
+        texture = "spr/buildings/steam_turbine.png",
+        textureRotations = {
+            east = "spr/buildings/steam_turbine_east.png", south = "spr/buildings/steam_turbine_south.png",
+            west = "spr/buildings/steam_turbine_west.png", north = "spr/buildings/steam_turbine_north.png",
+        },
+        color = 0x628e92ff, desc = "Consumes hot steam for power and returns condensed hot water to the loop.",
+        category = "Power", tier = 2, tech = "steam_power", size = { w = 3, h = 2 }, machine = "steam_turbine",
+        power = { generateW = 560, steam = true, steamCapacity = 3, steamUsePerSecond = 0.38, steamMinTempC = 76, priority = 0 },
+        ports = {
+            { id = "steam_in", role = "input", channel = "fluid", x = 0, y = 0, side = 2, accepts = { "steam" } },
+            { id = "hot_out", role = "output", channel = "fluid", x = 2, y = 1, side = 0, accepts = { "hot_water" } },
+        },
+    },
+
     -- Legacy definitions remain loadable for old saves, but are no longer sold.
     {
         id = "conveyor", name = "Legacy Conveyor", short = ">>", cost = 8, hidden = true,
@@ -292,7 +474,7 @@ return {
         id = "extractor", name = "Legacy Extractor", short = "EX", cost = 95, hidden = true,
         texture = "spr/buildings/extractor.png", color = 0x688a5aff, desc = "Old ore extractor retained for save migration.",
         category = "Legacy", size = { w = 2, h = 2 }, machine = "producer", interval = 2.7, product = "ore",
-        power = { demandW = 45, priority = 3 }, ports = oneOutput("ore_out", "item", { "ore" }),
+        power = { demandW = 45, priority = 3 }, ports = perimeterOutputs("ore_out", "item", { "ore" }, 2, 2),
     },
     {
         id = "seller", name = "Legacy Market Dock", short = "$", cost = 70, hidden = true,

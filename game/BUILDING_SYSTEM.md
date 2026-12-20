@@ -52,7 +52,7 @@ Port fields:
 - `side`: outward direction (`0=east`, `1=south`, `2=west`, `3=north`).
 - `accepts`: optional list of item kinds accepted by this port.
 
-An output connects to an adjacent input facing the opposite direction. Ports are spatial and automatic; electrical wires are a separate system. The inspector shows port names, channel and facing.
+An output connects to an adjacent input facing the opposite direction. Ports are spatial and automatic; electrical wires are a separate system. The inspector shows port names, channel and facing. Multi-tile producers use `perimeterOutputs(id, channel, accepts, width, height)` to place outputs on all exposed edge tiles. This is important: a port inside a building footprint cannot reach a pipe because the next tile is still occupied by the building itself.
 
 ## Pipe routing and visibility
 
@@ -68,10 +68,11 @@ Moving packets inside pipes are hidden in the normal world view. When a pipe is 
 | `pipe` | Moves packets through connected four-way ports on the definition's channel. |
 | `splitter` | Sends packets across connected outputs in round-robin order. |
 | `router` | Selects connected outputs whose `accepts` filter matches the packet kind. |
-| `recipe` | Buffers item inputs and runs once all required output ports are connected. |
+| `recipe` | Buffers accepted item or fluid inputs and runs once all required output ports are connected. |
 | `seller` | Consumes incoming item packets and adds Money. |
 | `lab` | Consumes incoming item packets and adds Research Points. |
-| `fluid_tank` | Consumes incoming fluid packets and stores them up to `fluidCapacity`. |
+| `fluid_tank` | Consumes incoming fluid packets and stores them up to `fluidCapacity`, with a mixed fluid temperature. |
+| `steam_turbine` | Consumes steam packets into a thermal buffer, generates power while the buffer is hot, and emits hot-water condensate. |
 | `generator` | Produces electrical power. Use `power.wind = true` for wind variation. |
 | `pole` | Relays outgoing power links; `power.wireReach` sets its range. |
 | `light` | Adds cosmetic lighting at night through `lightRadius` and `lightColor`. |
@@ -105,3 +106,32 @@ Legacy definitions remain hidden in the catalogue only so old saves can be migra
 5. Start a new factory or load a save. The shop, inventory, footprint checks, renderer, inspector and routing system read from the catalogue.
 
 See `CUSTOM_BUILDINGS_TUTORIAL.md` and `POWER_SYSTEM.md` for more examples.
+
+## Thermal fluids and Tier II
+
+Fluid packets carry `temperatureC` in Celsius. New fluid packets default to 16 C for cold water, 82 C for hot water and 125 C for steam. Packets and stored tank contents slowly drift toward the 20 C ambient temperature. The base decay rate is 0.0018 per second; MKII fluid pipes and insulated MKII tanks reduce heat loss. Steam condenses to hot water below 55 C, and hot water cools into cold water below 42 C. The fluid-pipe, tank and turbine inspectors show a temperature meter.
+
+Recipes may now accept fluid-channel packets as inputs and emit fluid outputs with an explicit temperature:
+
+```lua
+recipe = {
+    inputs = { cold_water = 1 },
+    outputs = {
+        { item = "hot_water", count = 1, port = "hot_out", channel = "fluid", temperatureC = 82 },
+    },
+    seconds = 1.65,
+}
+```
+
+The Tier II thermal chain is:
+
+1. **Water Extractor MK1** supplies cold water from a powered well.
+2. **Water Heater MK1** turns cold water into 82 C hot water. Use it to prime the first hot-water line.
+3. **Boiler MK1** consumes one cold-water packet and one hot-water packet per cycle. It emits 125 C steam and a cooled cold-water return. Both output ports must be connected before a recipe cycle can start.
+4. **Steam Turbine MK1** consumes steam, generates up to 560 W while its steam buffer is supplied, and returns hot condensate through its `hot_out` port. Route that hot water back to the boiler's hot input. The boiler's cold return can be routed back to its cold input; the extractor provides initial fill and makeup water.
+
+Use the temperature meter while routing fluids: long uninsulated runs cool more quickly, and steam below the turbine's 76 C operating threshold produces no turbine power. Fluid Pipe MK2 and Water Tank MK2 are the thermal-insulation upgrades.
+
+**Advanced Industry** unlocks MKII coal/iron extractors, a faster MKII smelter, faster item/fluid pipes, a larger wind turbine and longer-range electric poles. **Thermal Engineering** requires Waterworks and Advanced Industry. **Steam Power** follows Thermal Engineering.
+
+MKII output and throughput are deliberately stronger but carry higher purchase and power costs. The extractors and smelter trade a roughly 50-65% throughput improvement for substantially higher power draw; pipe speed, storage capacity and wire reach also increase with the tier.

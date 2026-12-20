@@ -66,6 +66,7 @@ local shiftFlip = false
 local delHold = nil
 local powerWarnCooldown = 0
 local wasBrownout = false
+local game = {}
 
 local TECH = {
     { id = "metalworks", name = "Metalworks", tier = 1, cost = 20, desc = "Unlocks iron extraction and the smelter for turning ore into plates.", unlocks = "smelter" },
@@ -75,10 +76,37 @@ local TECH = {
     { id = "foundry_tech", name = "Heavy Foundry", tier = 2, cost = 105, requires = "metalworks", desc = "Unlocks a multi-port foundry for plates and slag.", unlocks = "foundry" },
     { id = "assembly_plant_tech", name = "Industrial Assembly", tier = 3, cost = 155, requires = "assembly", desc = "Unlocks a larger plant with separate plate inlets.", unlocks = "assembly_plant" },
     { id = "sorting_hub_tech", name = "Item Routing Matrix", tier = 3, cost = 125, requires = "automation", desc = "Unlocks a router with four filtered output lines.", unlocks = "sorting_hub" },
+    { id = "advanced_industry", name = "Advanced Industry", tier = 2, cost = 125, requiresAll = { "metalworks", "assembly" },
+        desc = "Unlocks MKII miners, a faster smelter, alloy pipes, a stronger wind turbine and longer-range poles.",
+        unlocks = { "coal_extractor_mk2", "iron_extractor_mk2", "smelter_mk2", "item_pipe_mk2", "fluid_pipe_mk2", "wind_turbine_mk2", "electric_pole_mk2" } },
+    { id = "thermal_engineering", name = "Thermal Engineering", tier = 2, cost = 165, requiresAll = { "waterworks", "advanced_industry" },
+        desc = "Unlocks well extraction, a startup water heater, the boiler and an insulated high-capacity tank.",
+        unlocks = { "water_extractor", "water_heater", "boiler", "water_tank_mk2" } },
+    { id = "steam_power", name = "Steam Power", tier = 2, cost = 225, requires = "thermal_engineering",
+        desc = "Unlocks a steam turbine that generates power and returns hot condensate to the boiler loop.",
+        unlocks = { "steam_turbine" } },
 }
+
+local THERMAL = { ambientTempC = 20, fluidDecayRate = 0.0018 } -- temperature helpers and tuning
 
 local function clamp(value, low, high)
     return math.max(low, math.min(high, value))
+end
+
+THERMAL.defaultTemperature = function(kind)
+    if kind == "steam" then return 125 end
+    if kind == "hot_water" then return 82 end
+    if kind == "cold_water" or kind == "water" then return 16 end
+    return THERMAL.ambientTempC
+end
+
+THERMAL.temperature = function(item)
+    return tonumber(item and item.temperatureC) or THERMAL.defaultTemperature(item and item.kind)
+end
+
+THERMAL.decay = function(value, dt, insulation)
+    local retention = math.exp(-THERMAL.fluidDecayRate * (1 - clamp(insulation or 0, 0, 0.9)) * dt)
+    return THERMAL.ambientTempC + (value - THERMAL.ambientTempC) * retention
 end
 
 local function removeItem(item)
@@ -276,11 +304,17 @@ local function countInventory(id)
 end
 
 local function solarFactor()
-    -- A complete day/night cycle lasts three in-game minutes; a new game starts in the morning.
-    local phase = ((clock + 30) % 180) / 180
-    local sun = math.max(0, math.sin(phase * math.pi * 2))
-    local cloud = 0.92 + 0.08 * math.sin(clock * 0.17)
-    return 0.04 + sun * 0.96 * cloud
+    -- A slower 15-minute cycle with linear sunrise and sunset.
+    -- New factories begin at full morning daylight; no sine-wave time acceleration.
+    local phase = (clock + 120) % 900
+    if phase < 120 then
+        return 0.04 + 0.96 * (phase / 120)
+    elseif phase < 480 then
+        return 1
+    elseif phase < 600 then
+        return 1 - 0.96 * ((phase - 480) / 120)
+    end
+    return 0.04
 end
 
 local function powerOutputFor(building, dt)
@@ -288,6 +322,12 @@ local function powerOutputFor(building, dt)
     local output = p.generateW or 0
     if p.solar then output *= solarFactor() end
     if p.wind then output *= 0.72 + 0.22 * math.sin(clock * 0.09 + building.id) end
+    if p.steam then
+        local steamUnits = clamp(tonumber(building.steamBuffer) or 0, 0, 1)
+        local minTemp = p.steamMinTempC or 76
+        local tempFactor = clamp(((tonumber(building.steamTempC) or THERMAL.ambientTempC) - minTemp) / math.max(1, 125 - minTemp), 0, 1)
+        output *= steamUnits * tempFactor
+    end
     return math.max(0, output)
 end
 
@@ -302,11 +342,16 @@ local function addBuilding(id, gx, gy, direction, level)
         timer = 0,
         buffer = 0,
         buffers = {},
+        bufferTemps = {},
+        processTempC = THERMAL.ambientTempC,
         split = 0,
         routeCursor = 0,
         produced = 0,
         energyJ = 0,
         fluidAmount = 0,
+        fluidTempC = THERMAL.ambientTempC,
+        steamBuffer = 0,
+        steamTempC = THERMAL.ambientTempC,
         powerRatio = 0,
     }
     nextBuildingId += 1
@@ -451,21 +496,24 @@ local function savePayload(name)
         savedBuildings[#savedBuildings + 1] = {
             id = b.id, type = b.type, gx = b.gx, gy = b.gy, dir = b.dir,
             level = b.level, timer = b.timer, buffer = b.buffer, buffers = table.clone(b.buffers or {}),
+            bufferTemps = table.clone(b.bufferTemps or {}), processTempC = b.processTempC or THERMAL.ambientTempC,
             split = b.split, routeCursor = b.routeCursor or 0, produced = b.produced,
-            energyJ = b.energyJ or 0, fluidAmount = b.fluidAmount or 0,
+            energyJ = b.energyJ or 0, fluidAmount = b.fluidAmount or 0, fluidTempC = b.fluidTempC or THERMAL.ambientTempC,
+            steamBuffer = b.steamBuffer or 0, steamTempC = b.steamTempC or THERMAL.ambientTempC,
         }
     end
     for _, it in ipairs(items) do
         savedItems[#savedItems + 1] = {
             gx = it.gx, gy = it.gy, dir = it.dir, progress = it.progress,
-            kind = it.kind, channel = it.channel or "item", wait = it.wait or 0, pendingRoute = it.pendingRoute == true,
+            kind = it.kind, channel = it.channel or "item", temperatureC = it.temperatureC,
+            wait = it.wait or 0, pendingRoute = it.pendingRoute == true,
         }
     end
     for _, wire in ipairs(wires) do
         savedWires[#savedWires + 1] = { from = wire.from or wire.a, to = wire.to or wire.b, color = wire.color or 1, maxW = wire.maxW or 1800, efficiency = wire.efficiency or 0.985 }
     end
     return {
-        version = 4, name = name, money = money, rp = rp, flashlightEnabled = flashlightEnabled, wireColorIndex = wireColorIndex,
+        version = 5, name = name, money = money, rp = rp, flashlightEnabled = flashlightEnabled, wireColorIndex = wireColorIndex,
         buildings = savedBuildings, items = savedItems, wires = savedWires,
         inventory = table.clone(inventory), unlocked = table.clone(unlocked),
         nextBuildingId = nextBuildingId,
@@ -543,6 +591,8 @@ local function applyPayload(data)
         b.timer = b.timer or 0
         b.buffer = b.buffer or 0
         b.buffers = b.buffers or {}
+        b.bufferTemps = b.bufferTemps or {}
+        b.processTempC = tonumber(b.processTempC) or THERMAL.ambientTempC
         if b.type == "assembler" and (b.buffer or 0) > 0 and (b.buffers.plate or 0) == 0 then
             b.buffers.plate = b.buffer
         end
@@ -551,6 +601,9 @@ local function applyPayload(data)
         b.produced = b.produced or 0
         b.energyJ = math.max(0, tonumber(b.energyJ) or 0)
         b.fluidAmount = math.max(0, tonumber(b.fluidAmount) or 0)
+        b.fluidTempC = tonumber(b.fluidTempC) or THERMAL.ambientTempC
+        b.steamBuffer = math.max(0, tonumber(b.steamBuffer) or 0)
+        b.steamTempC = tonumber(b.steamTempC) or THERMAL.ambientTempC
         b.powerRatio = 0
         b.level = b.level or 1
         if b.id >= nextBuildingId then nextBuildingId = b.id + 1 end
@@ -571,6 +624,8 @@ local function applyPayload(data)
     for _, it in ipairs(items) do
         it.progress = it.progress or 0
         it.channel = it.channel or "item"
+        if it.kind == "water" then it.kind = "cold_water" end
+        if it.channel == "fluid" then it.temperatureC = tonumber(it.temperatureC) or THERMAL.defaultTemperature(it.kind) end
         it.wait = it.wait or 0
         it.pendingRoute = it.pendingRoute == true
     end
@@ -680,11 +735,14 @@ local function connectedPipeOutput(building, itemKind, incomingDirection, channe
     return candidates[((building.routeCursor - 1) % #candidates) + 1]
 end
 
-local function spawnAtOutput(building, itemKind, port, channel)
+local function spawnAtOutput(building, itemKind, port, channel, temperatureC)
     if not port then return false end
+    channel = channel or port.channel or "item"
     items[#items + 1] = {
         gx = port.gx, gy = port.gy, dir = port.side,
-        progress = 0, kind = itemKind, channel = channel or port.channel or "item", wait = 0.18, pendingRoute = false,
+        progress = 0, kind = itemKind, channel = channel,
+        temperatureC = if channel == "fluid" then (temperatureC or THERMAL.defaultTemperature(itemKind)) else nil,
+        wait = 0.18, pendingRoute = false,
     }
     building.produced = (building.produced or 0) + 1
     return true
@@ -717,6 +775,9 @@ end
 local function itemName(kind)
     if kind == "ore" then return "Raw Ore" end
     if kind == "plate" then return "Metal Plate" end
+    if kind == "cold_water" or kind == "water" then return "Cold Water" end
+    if kind == "hot_water" then return "Hot Water" end
+    if kind == "steam" then return "Steam" end
     if kind == "gear" then return "Precision Gear" end
     if kind == "slag" then return "Foundry Slag" end
     return tostring(kind or "Unknown Item")
@@ -733,7 +794,8 @@ local function recipeOutputPorts(building, recipe)
     local selected = {}
     for index, output in ipairs(recipe.outputs or {}) do
         if (output.count or 1) > 0 then
-            local port = connectedOutputPort(building, output.item, output.port)
+            local channel = output.channel or "item"
+            local port = connectedOutputPort(building, output.item, output.port, nil, false, channel)
             if not port then return nil end
             selected[index] = port
         end
@@ -748,12 +810,32 @@ local function tryRunRecipe(building)
     local selectedPorts = recipeOutputPorts(building, recipe)
     if not selectedPorts then return false end
 
+    local outputTemperatures = {}
+    for index, output in ipairs(recipe.outputs or {}) do
+        local temperatureC = output.temperatureC
+        if output.temperatureFromInput then
+            local inputKind = output.temperatureFromInput
+            local inputTemp = (building.bufferTemps or {})[inputKind] or THERMAL.defaultTemperature(inputKind)
+            temperatureC = clamp(inputTemp + (output.temperatureOffset or 0),
+                output.temperatureMinC or 0, output.temperatureMaxC or 150)
+        end
+        outputTemperatures[index] = temperatureC
+    end
     for itemKind, amount in pairs(recipe.inputs or {}) do
-        building.buffers[itemKind] = (building.buffers[itemKind] or 0) - amount
+        building.buffers[itemKind] = math.max(0, (building.buffers[itemKind] or 0) - amount)
+        if building.buffers[itemKind] <= 0 then
+            building.bufferTemps[itemKind] = nil
+        end
     end
     for index, output in ipairs(recipe.outputs or {}) do
         local amount = output.count or 1
-        for _ = 1, amount do spawnAtOutput(building, output.item, selectedPorts[index]) end
+        local temperatureC = outputTemperatures[index]
+        if output.channel == "fluid" and (output.item == "steam" or output.item == "hot_water") then
+            building.processTempC = temperatureC or THERMAL.defaultTemperature(output.item)
+        end
+        for _ = 1, amount do
+            spawnAtOutput(building, output.item, selectedPorts[index], output.channel, temperatureC)
+        end
     end
     building.timer = (recipe.seconds or 1) / math.max(1, building.level or 1)
     return true
@@ -837,8 +919,13 @@ local function routeItem(item, dt)
                 return true
             end
         elseif machine == "recipe" then
-            if channel ~= "item" then item.progress = 0.96 return true end
             destination.buffers = destination.buffers or {}
+            if channel == "fluid" then
+                destination.bufferTemps = destination.bufferTemps or {}
+                local buffered = destination.buffers[item.kind] or 0
+                local oldTemp = destination.bufferTemps[item.kind] or THERMAL.defaultTemperature(item.kind)
+                destination.bufferTemps[item.kind] = (oldTemp * buffered + THERMAL.temperature(item)) / (buffered + 1)
+            end
             destination.buffers[item.kind] = (destination.buffers[item.kind] or 0) + 1
             removeItem(item)
             tryRunRecipe(destination)
@@ -861,8 +948,27 @@ local function routeItem(item, dt)
             return false
         elseif machine == "fluid_tank" then
             if channel ~= "fluid" then item.progress = 0.96 return true end
-            destination.fluidAmount = math.min(destinationDefinition.fluidCapacity or 200, (destination.fluidAmount or 0) + 1)
+            local oldAmount = destination.fluidAmount or 0
+            local capacity = destinationDefinition.fluidCapacity or 200
+            if oldAmount >= capacity then item.progress = 0.96 return true end
+            local incomingTemp = THERMAL.temperature(item)
+            destination.fluidTempC = ((destination.fluidTempC or THERMAL.ambientTempC) * oldAmount + incomingTemp) / (oldAmount + 1)
+            destination.fluidAmount = math.min(capacity, oldAmount + 1)
             destination.produced = (destination.produced or 0) + 1
+            removeItem(item)
+            return false
+        elseif machine == "steam_turbine" then
+            if channel ~= "fluid" or item.kind ~= "steam" then item.progress = 0.96 return true end
+            local power = destinationDefinition.power or {}
+            local capacity = power.steamCapacity or 3
+            local stored = destination.steamBuffer or 0
+            if stored >= capacity then item.progress = 0.96 return true end
+            local hotPort = connectedOutputPort(destination, "hot_water", "hot_out", nil, false, "fluid")
+            if not hotPort then item.progress = 0.96 return true end
+            local incomingTemp = THERMAL.temperature(item)
+            destination.steamTempC = ((destination.steamTempC or incomingTemp) * stored + incomingTemp) / (stored + 1)
+            destination.steamBuffer = math.min(capacity, stored + 1)
+            spawnAtOutput(destination, "hot_water", hotPort, "fluid", math.max(70, incomingTemp - 34))
             removeItem(item)
             return false
         else
@@ -1075,6 +1181,12 @@ local function updateFactory(dt)
         local p = definition.power or {}
         local powerRatio = if (p.demandW or 0) > 0 then (building.powerRatio or 0) else 1
         local poweredDt = dt * powerRatio
+        if definition.machine == "fluid_tank" and (building.fluidAmount or 0) > 0 then
+            building.fluidTempC = THERMAL.decay(building.fluidTempC or THERMAL.ambientTempC, dt, definition.insulation or 0)
+        elseif definition.machine == "steam_turbine" and (building.steamBuffer or 0) > 0 then
+            building.steamBuffer = math.max(0, building.steamBuffer - dt * (p.steamUsePerSecond or 0.38))
+            if building.steamBuffer <= 0 then building.steamTempC = THERMAL.ambientTempC end
+        end
         if definition.machine == "belt" then
             building.anim = ((building.anim or 0) + poweredDt * (definition.speed or 2.25)
                 * (1 + ((building.level or 1) - 1) * 0.15) * TILE) % (TILE * 64)
@@ -1100,6 +1212,16 @@ local function updateFactory(dt)
 
     for i = #items, 1, -1 do
         local item = items[i]
+        if (item.channel or "item") == "fluid" then
+            local carrier = atTile(item.gx, item.gy)
+            local insulation = carrier and def(carrier.type).thermalInsulation or 0
+            item.temperatureC = THERMAL.decay(THERMAL.temperature(item), dt, insulation)
+            if item.kind == "steam" and item.temperatureC < 55 then
+                item.kind = "hot_water"
+            elseif item.kind == "hot_water" and item.temperatureC < 42 then
+                item.kind = "cold_water"
+            end
+        end
         local alive = routeItem(item, dt)
         if not alive and items[i] == item then table.remove(items, i) end
     end
@@ -1312,6 +1434,32 @@ local function techName(id)
         if tech.id == id then return tech.name end
     end
     return id or "research"
+end
+
+function game.techRequirements(tech)
+    if tech.requiresAll then return tech.requiresAll end
+    if tech.requires then return { tech.requires } end
+    return {}
+end
+
+function game.techRequirementsMet(tech)
+    for _, required in ipairs(game.techRequirements(tech)) do
+        if unlocked[required] ~= true then return false end
+    end
+    return true
+end
+
+function game.techRequirementLabel(tech)
+    local names = {}
+    for _, required in ipairs(game.techRequirements(tech)) do names[#names + 1] = techName(required) end
+    return #names > 0 and ("Requires " .. table.concat(names, " + ")) or "No prerequisites"
+end
+
+function game.techUnlockLabel(tech)
+    local unlocks = tech.unlocks
+    if type(unlocks) ~= "table" then return "Unlocks " .. def(unlocks).name end
+    if #unlocks == 1 then return "Unlocks " .. def(unlocks[1]).name end
+    return "Unlocks " .. #unlocks .. " advanced buildings"
 end
 
 -- ============================================================================
@@ -1618,6 +1766,9 @@ local function drawBuilding(b)
         local pipeTexture = buildingTextures["__pipe_" .. channel .. "_" .. tostring(mask)]
         if pipeTexture then
             gfx.sprite(pipeTexture, x, y, pixelW, pixelH, spriteTint)
+            if (d.tier or 1) >= 2 and detailed then
+                gfx.ring(x + TILE * 0.5, y + TILE * 0.5, 5.2, 1, 0xd5e8c899)
+            end
         else
             local pipeColor = if channel == "fluid" then 0x69c0d8ff else 0xb48a63ff
             local cx, cy = x + TILE * 0.5, y + TILE * 0.5
@@ -1700,10 +1851,21 @@ local function drawBuilding(b)
             end
         end
     elseif machine == "recipe" and (b.timer or 0) > 0 and ratio > 0.1 and detailed
-        and (b.type == "smelter" or b.type == "foundry") then
+        and (b.type == "smelter" or b.type == "foundry" or b.type == "smelter_mk2" or b.type == "boiler" or b.type == "water_heater") then
         local pulse = 0.55 + 0.45 * math.sin(clock * 9 + b.id)
+        local glow = if b.type == "boiler" then 0xffa04aff else 0xffa43aff
         gfx.circle(x + pixelW * 0.5, y + pixelH * 0.5, math.min(pixelW, pixelH) * 0.42,
-            withAlpha(0xffa43aff, 0.16 + 0.12 * pulse))
+            withAlpha(glow, 0.16 + 0.12 * pulse))
+    elseif machine == "steam_turbine" and detailed then
+        local hubX, hubY = x + pixelW * 0.52, y + pixelH * 0.48
+        local running = (b.steamBuffer or 0) > 0.05
+        local spin = clock * (running and 7 or 0.7)
+        for blade = 0, 3 do
+            local a = spin + blade * math.pi * 0.5
+            gfx.line(hubX, hubY, hubX + math.cos(a) * 8, hubY + math.sin(a) * 8, 2,
+                running and 0xa8e5dcff or 0x789394aa)
+        end
+        gfx.circle(hubX, hubY, 2.8, 0x203c40ff)
     end
 
     -- unpowered machines look dim; fully dead ones are clearly "off"
@@ -1749,9 +1911,18 @@ local function drawItemShape(kind, x, y)
         gfx.circle(x, y, 3.6, 0x2e2a28ff)
         gfx.circle(x - 0.6, y - 0.6, 2.6, 0x77706cff)
         gfx.circle(x - 1.2, y - 1.2, 0.9, 0xb0a8a2aa)
-    elseif kind == "water" then
+    elseif kind == "cold_water" or kind == "water" then
         gfx.circle(x, y, 3.8, 0x2c6c9aff)
         gfx.circle(x - 0.7, y - 1.0, 1.4, 0xbceeffff)
+    elseif kind == "hot_water" then
+        gfx.circle(x, y, 3.8, 0xb86b35ff)
+        gfx.circle(x - 0.7, y - 1.0, 1.4, 0xffd59aff)
+        gfx.line(x - 2, y - 4, x - 1, y - 6, 1, 0xffc27aff)
+        gfx.line(x + 1, y - 4, x + 2, y - 6, 1, 0xffc27aff)
+    elseif kind == "steam" then
+        gfx.circle(x - 2, y + 1, 2.4, 0xb8d7d4dd)
+        gfx.circle(x + 1.4, y - 1.2, 2.8, 0xe4f4edee)
+        gfx.circle(x + 3, y + 2, 1.8, 0x94b9b2dd)
     else
         gfx.circle(x, y, 3.6, 0x6d4d1aff)
         gfx.circle(x, y, 2.6, 0xe2bd55ff)
@@ -2135,6 +2306,18 @@ local function upgradeSelected()
     say(def(b.type).name .. " upgraded to level " .. b.level, "quiet")
 end
 
+function game.drawTemperatureMeter(x, y, width, temperatureC)
+    local temp = temperatureC or THERMAL.ambientTempC
+    local fill = clamp(temp / 150, 0, 1)
+    local color = if temp < 40 then 0x5bb9d5ff elseif temp < 90 then 0xe5b45fff else 0xee795aff
+    drawText(string.format("TEMP  %.0f C", temp), x, y, 9, color)
+    gfx.rrect(x, y + 11, width, 6, 3, 0x091a18ff)
+    if fill > 0 then
+        gfx.rrect(x + 1, y + 12, math.max(2, (width - 2) * fill), 4, 2, color)
+        gfx.rect(x + 2, y + 12, math.max(1, (width - 4) * fill), 1, 0xffffff55)
+    end
+end
+
 local function drawInspector(zoomTop)
     local b = findSelected()
     if not b or (currentTool ~= "inspect" and currentTool ~= "edit") then return end
@@ -2144,7 +2327,13 @@ local function drawInspector(zoomTop)
     local avail = zoomTop - 8 - y
     local isRecipe = definition.machine == "recipe"
     local isPipe, isTank = definition.machine == "pipe", definition.machine == "fluid_tank"
-    local fixedH = 76 + 15 + 4 + (isRecipe and 28 or 0) + ((isPipe or isTank) and 16 or 0) + 18 + 8 + 62 -- header, ports, contents, power, buttons
+    local isFluidPipe = isPipe and (definition.channel or "item") == "fluid"
+    local isTurbine = definition.machine == "steam_turbine"
+    local isThermalRecipe = isRecipe and (b.type == "boiler" or b.type == "water_heater")
+    local thermalInfo = isFluidPipe or isTank or isTurbine or isThermalRecipe
+    local thermalExtra = if isTurbine then 39 elseif thermalInfo then 24 else 0
+    local fixedH = 76 + 15 + 4 + (isRecipe and 28 or 0) + ((isPipe or isTank) and 16 or 0)
+        + thermalExtra + 18 + 8 + 62 -- header, ports, contents, thermal meter, power, buttons
     local totalPorts = #(definition.ports or {})
     local shownPorts = math.min(totalPorts, clamp(math.floor((avail - fixedH - 13) / 13), 0, 6))
     local h = math.min(avail, fixedH + shownPorts * 13 + (totalPorts > shownPorts and 13 or 0))
@@ -2174,9 +2363,14 @@ local function drawInspector(zoomTop)
     if isPipe then
         local channel = definition.channel or "item"
         local contents = {}
+        local temperatureTotal, fluidCount = 0, 0
         for _, packet in ipairs(items) do
             if packet.gx == b.gx and packet.gy == b.gy and (packet.channel or "item") == channel then
                 contents[packet.kind] = (contents[packet.kind] or 0) + 1
+                if channel == "fluid" then
+                    temperatureTotal += THERMAL.temperature(packet)
+                    fluidCount += 1
+                end
             end
         end
         local parts = {}
@@ -2185,9 +2379,21 @@ local function drawInspector(zoomTop)
         drawFit("Flow inside: " .. (#parts > 0 and table.concat(parts, ", ") or "empty"), ix, cursor, iw, 10,
             channel == "fluid" and 0x85d8eaff or 0xd3ad82ff, 9)
         cursor += 16
+        if isFluidPipe then
+            game.drawTemperatureMeter(ix, cursor, iw, fluidCount > 0 and temperatureTotal / fluidCount or THERMAL.ambientTempC)
+            cursor += 24
+        end
     elseif isTank then
         drawFit("Stored fluid: " .. math.floor(b.fluidAmount or 0) .. " / " .. (definition.fluidCapacity or 200), ix, cursor, iw, 10, 0x85d8eaff, 9)
         cursor += 16
+        game.drawTemperatureMeter(ix, cursor, iw, b.fluidTempC or THERMAL.ambientTempC)
+        cursor += 24
+    elseif isTurbine then
+        local capacity = (definition.power or {}).steamCapacity or 3
+        drawFit(string.format("Steam buffer: %.1f / %d units", b.steamBuffer or 0, capacity), ix, cursor, iw, 10, 0x85d8eaff, 9)
+        cursor += 16
+        game.drawTemperatureMeter(ix, cursor, iw, b.steamTempC or THERMAL.ambientTempC)
+        cursor += 24
     end
     cursor += 4
     if isRecipe then
@@ -2198,6 +2404,10 @@ local function drawInspector(zoomTop)
         drawFit("Buffer: " .. (#parts > 0 and table.concat(parts, ", ") or "empty"), ix, cursor, iw, 10, 0xd6c6f4ff, 9)
         drawText(string.format("Cycle %.1fs", definition.recipe.seconds or 1), ix, cursor + 13, 10, PAL.muted)
         cursor += 28
+    end
+    if isThermalRecipe then
+        game.drawTemperatureMeter(ix, cursor, iw, b.processTempC or THERMAL.ambientTempC)
+        cursor += 24
     end
     local power = definition.power or {}
     if power.wireReach then
@@ -2285,7 +2495,7 @@ local function drawWorldControls()
     end
 end
 
-local function drawGame()
+function game.drawGame()
     gfx.clear(0x13231dff)
     drawGameWorld()
     gfx.camera(UI.w * 0.5, UI.h * 0.5, UI.s)
@@ -2402,7 +2612,7 @@ local function drawDiorama()
     gfx.camera_reset()
 end
 
-local function drawMenu()
+function game.drawMenu()
     gfx.clear(0x0d1918ff)
     drawDiorama()
     gfx.camera(UI.w * 0.5, UI.h * 0.5, UI.s)
@@ -2450,7 +2660,7 @@ local function pagerButtons(page, pageCount, setPage)
     button(x + 134, y, 56, 32, "NEXT", function() setPage(math.min(pageCount, page + 1)) end, PAL.btn, page >= pageCount, 10)
 end
 
-local function drawPowerDashboard()
+function game.drawPowerDashboard()
     drawBackdrop()
     panel(16, 14, UI.w - 32, UI.h - 28, PAL.panel, PAL.border, true)
     drawText("ELECTRICAL GRID", 36, 28, 18, 0xe4edddff)
@@ -2514,7 +2724,7 @@ local function drawPowerDashboard()
     backButton()
 end
 
-local function techRequirementText(definition)
+function game.techRequirementText(definition)
     return "Requires " .. techName(definition.tech)
 end
 
@@ -2526,7 +2736,7 @@ local function getShopBuildings()
     return result
 end
 
-local function drawShop()
+function game.drawShop()
     drawBackdrop()
     panel(16, 14, UI.w - 32, UI.h - 28, PAL.panel, PAL.border, true)
     drawText("BUILDING SHOP", 36, 28, 18, 0xe4edddff)
@@ -2557,7 +2767,9 @@ local function drawShop()
         local textX = x + 62
         local btnW = 64
         local textW_ = cardW - 62 - btnW - 22
-        drawFit(buildingName, textX, y + 8, cardW - 62 - 12, 12, locked and PAL.dim or PAL.text, 9)
+        drawFit(buildingName, textX, y + 8, cardW - 62 - 54, 12, locked and PAL.dim or PAL.text, 9)
+        drawRight("TIER " .. tostring(definition.tier or 1), x + cardW - 14, y + 10, 8,
+            (definition.tier or 1) >= 2 and 0x83d9d0ff or 0xc4c8a6ff)
         local power = definition.power or {}
         local powerLabel = if power.wireReach then tostring(power.wireReach) .. " tile wire reach / " .. (power.wireColors or 1) .. " colors"
             elseif power.generateW then formatPower(power.generateW) .. (power.wind and " variable output" or " output")
@@ -2567,7 +2779,7 @@ local function drawShop()
         drawFit(sizeLabel(definition) .. "   " .. portCount(definition, "input") .. " in / "
             .. portCount(definition, "output") .. " out   " .. powerLabel, textX, y + 26, cardW - 62 - 12, 10, PAL.muted, 9)
         if locked then
-            drawFit(techRequirementText(definition), textX, y + 42, textW_, 10, PAL.purple, 9)
+            drawFit(game.techRequirementText(definition), textX, y + 42, textW_, 10, PAL.purple, 9)
         else
             drawFit("In stock: " .. countInventory(buildingID), textX, y + 42, textW_, 10, PAL.cyan, 9)
         end
@@ -2583,7 +2795,7 @@ local function drawShop()
     pagerButtons(shopPage, pageCount, function(p) shopPage = p end)
 end
 
-local function drawResearch()
+function game.drawResearch()
     drawBackdrop()
     panel(16, 14, UI.w - 32, UI.h - 28, PAL.panel, PAL.border, true)
     drawText("RESEARCH TREE", 36, 28, 18, 0xe4edddff)
@@ -2601,21 +2813,20 @@ local function drawResearch()
     local first = (researchPage - 1) * perPage + 1
     for i = first, math.min(#TECH, first + perPage - 1) do
         local tech = TECH[i]
-        local techID, techLabel, techCost, techRequires = tech.id, tech.name, tech.cost, tech.requires
+        local techID, techLabel, techCost = tech.id, tech.name, tech.cost
         local slot = i - first
         local x = 36 + (slot % cols) * (cardW + gap)
         local y = top + math.floor(slot / cols) * (cardH + gap)
         local done = unlocked[techID] == true
-        local prereq = not techRequires or unlocked[techRequires] == true
+        local prereq = game.techRequirementsMet(tech)
         panel(x, y, cardW, cardH, done and 0x294d3bff or PAL.panel2, done and 0x5f9a73ff or 0x3a5c4cff, true)
         drawFit(techLabel, x + 12, y + 8, cardW - 24 - 54, 13, PAL.text, 10)
         drawRight("Tier " .. tech.tier, x + cardW - 12, y + 10, 10, 0xe0c98dff)
         local lines = wrapText(tech.desc, cardW - 24, 10, 2)
         for li, line in ipairs(lines) do drawText(line, x + 12, y + 28 + (li - 1) * 13, 10, 0xc3d3c4ff) end
-        local unlockText = "Unlocks " .. def(tech.unlocks).name .. " (" .. sizeLabel(def(tech.unlocks)) .. ")"
-        drawFit(unlockText, x + 12, y + 58, cardW - 24 - 128, 10, 0xa6d4b6ff, 9)
-        if techRequires and not done then
-            drawFit("Requires " .. techName(techRequires), x + 12, y + 73, cardW - 24 - 128, 10, prereq and PAL.dim or PAL.purple, 9)
+        drawFit(game.techUnlockLabel(tech), x + 12, y + 58, cardW - 24 - 128, 10, 0xa6d4b6ff, 9)
+        if #game.techRequirements(tech) > 0 and not done then
+            drawFit(game.techRequirementLabel(tech), x + 12, y + 73, cardW - 24 - 128, 10, prereq and PAL.dim or PAL.purple, 9)
         end
         button(x + cardW - 12 - 116, y + cardH - 32, 116, 24, done and "UNLOCKED" or ("RESEARCH  " .. techCost .. " RP"), function()
             if rp < techCost then say("Not enough Research Points.", "error") return end
@@ -2705,7 +2916,7 @@ local function drawKeyboard(x, y, w, h)
     end
 end
 
-local function drawSaveScreen()
+function game.drawSaveScreen()
     drawBackdrop()
     panel(16, 14, UI.w - 32, UI.h - 28, PAL.panel, PAL.border, true)
     drawText(savePurpose == "save" and "SAVE MANAGER" or "LOAD A FACTORY", 36, 26, 18, 0xe4edddff)
@@ -2930,8 +3141,6 @@ local function handleWorldTap(sx, sy)
         end
     end
 end
-
-local game = {}
 
 function game.loadSmooth(path)
     -- cloud shadows need smooth scaling; fall back to the default filter if unsupported
@@ -3188,19 +3397,19 @@ function game.draw()
     uiButtons = {}
     uiBlockers = {}
     if screen == "menu" then
-        drawMenu()
+        game.drawMenu()
     elseif screen == "game" then
-        drawGame()
+        game.drawGame()
     else
         gfx.camera(UI.w * 0.5, UI.h * 0.5, UI.s)
         if screen == "shop" then
-            drawShop()
+            game.drawShop()
         elseif screen == "power" then
-            drawPowerDashboard()
+            game.drawPowerDashboard()
         elseif screen == "research" then
-            drawResearch()
+            game.drawResearch()
         elseif screen == "saves" then
-            drawSaveScreen()
+            game.drawSaveScreen()
         end
         gfx.camera_reset()
     end

@@ -27,6 +27,16 @@ SPECS = {
     "foundry": (3, 3),
     "assembly_plant": (4, 3),
     "sorting_hub": (3, 4),
+    "coal_extractor_mk2": (3, 2),
+    "iron_extractor_mk2": (3, 2),
+    "smelter_mk2": (2, 1),
+    "wind_turbine_mk2": (2, 3),
+    "electric_pole_mk2": (1, 1),
+    "water_tank_mk2": (1, 2),
+    "water_extractor": (2, 2),
+    "water_heater": (2, 1),
+    "boiler": (3, 2),
+    "steam_turbine": (3, 2),
 }
 
 # Pixel-art palette: dark ink outlines, cool steel, aged brass and restrained status lights.
@@ -93,6 +103,16 @@ def build_art(name, tw, th):
         "foundry": ((104, 55, 38, 255), (255, 132, 54, 255)),
         "assembly_plant": ((48, 76, 93, 255), (117, 202, 197, 255)),
         "sorting_hub": ((83, 76, 48, 255), (231, 193, 98, 255)),
+        "coal_extractor_mk2": ((77, 68, 58, 255), (228, 172, 91, 255)),
+        "iron_extractor_mk2": ((67, 84, 75, 255), (200, 196, 163, 255)),
+        "smelter_mk2": ((124, 68, 47, 255), (255, 174, 83, 255)),
+        "wind_turbine_mk2": ((76, 91, 87, 255), (179, 225, 214, 255)),
+        "electric_pole_mk2": ((77, 91, 91, 255), (155, 224, 211, 255)),
+        "water_tank_mk2": ((49, 87, 104, 255), (113, 212, 218, 255)),
+        "water_extractor": ((43, 83, 94, 255), (105, 206, 215, 255)),
+        "water_heater": ((102, 65, 48, 255), (255, 169, 88, 255)),
+        "boiler": ((105, 61, 43, 255), (255, 146, 76, 255)),
+        "steam_turbine": ((52, 82, 86, 255), (145, 222, 207, 255)),
     }
     main, accent = palettes[name]
     im = base_canvas(tw, th, main, accent)
@@ -300,6 +320,142 @@ def build_art(name, tw, th):
             for yy in (13, 25, 37, 49):
                 d.rectangle((xx, yy, xx+2, yy+3), fill=(170, 185, 153, 255))
         line(d, [(9, 58), (38, 58)], (220, 181, 93, 255), 1)
+
+    elif name == "coal_extractor_mk2":
+        # Twin rotary mining heads, reinforced rails and a wider ore/coal feed.
+        rect(d, (5, 7, 26, 25), (45, 42, 39, 255))
+        for cx in (11, 20):
+            d.ellipse((cx-5, 9, cx+3, 19), fill=(26, 30, 28, 255), outline=BRASS_HI)
+            d.ellipse((cx-3, 11, cx+1, 17), fill=(105, 99, 85, 255), outline=INK)
+            line(d, [(cx-2, 12), (cx+1, 16)], (214, 184, 131, 255), 1)
+        rect(d, (28, 9, 44, 22), (119, 82, 51, 255))
+        rect(d, (30, 11, 42, 19), (45, 48, 43, 255))
+        for xx in range(31, 43, 3): line(d, [(xx, 12), (xx, 18)], (214, 173, 103, 255), 1)
+        rect(d, (6, 25, 44, 28), (76, 66, 54, 255))
+        for xx in (9, 24, 40): bolt(d, xx, 26, (238, 198, 120, 255))
+        d.ellipse((35, 4, 43, 12), fill=(35, 46, 43, 255), outline=BRASS_HI)
+        d.ellipse((38, 7, 40, 9), fill=(245, 198, 103, 255))
+
+    elif name == "iron_extractor_mk2":
+        # Two silver drill cones on a green reinforced foundation.
+        rect(d, (5, 7, 26, 25), (47, 65, 57, 255))
+        for cx in (11, 20):
+            d.polygon([(cx-4, 19), (cx-3, 11), (cx, 8), (cx+3, 11), (cx+4, 19)], fill=(81, 94, 82, 255), outline=INK)
+            d.polygon([(cx-2, 17), (cx, 10), (cx+2, 17)], fill=(199, 196, 168, 255), outline=(74, 82, 73, 255))
+            line(d, [(cx-1, 13), (cx+1, 17)], (239, 228, 196, 255), 1)
+        rect(d, (28, 10, 44, 21), (102, 91, 66, 255))
+        rect(d, (31, 12, 42, 18), (47, 56, 49, 255))
+        line(d, [(31, 12), (42, 12)], (218, 199, 154, 255), 2)
+        rect(d, (6, 25, 44, 28), (73, 91, 73, 255))
+        for xx in (9, 24, 40): bolt(d, xx, 26, (202, 214, 176, 255))
+
+    elif name == "smelter_mk2":
+        # Dual furnace doors and paired exhausts in a compact 2x1 block.
+        rect(d, (3, 5, 28, 12), (67, 57, 50, 255))
+        rect(d, (4, 8, 28, 26), (128, 67, 42, 255))
+        for bx in (7, 18):
+            rect(d, (bx, 12, bx+8, 23), (48, 39, 35, 255))
+            rect(d, (bx+2, 15, bx+6, 21), (237, 117, 48, 255), outline=(39, 34, 31, 255))
+            rect(d, (bx+3, 17, bx+5, 20), (255, 201, 100, 255), outline=None)
+        rect(d, (24, 1, 29, 11), (66, 61, 55, 255))
+        rect(d, (25, 2, 28, 7), (176, 125, 79, 255))
+        line(d, [(5, 25), (27, 25)], BRASS_HI, 1)
+        bolt(d, 5, 7); bolt(d, 26, 7)
+
+    elif name == "wind_turbine_mk2":
+        # Heavier mast cap and a larger hub for the animated rotor overlay.
+        rect(d, (5, 6, 26, 42), (57, 74, 73, 255))
+        rect(d, (7, 8, 24, 40), (106, 128, 119, 255))
+        rect(d, (12, 9, 19, 39), (47, 66, 65, 255))
+        line(d, [(15, 8), (15, 40)], (191, 215, 201, 255), 1)
+        d.ellipse((5, 14, 26, 35), fill=(36, 53, 53, 255), outline=(185, 213, 204, 255))
+        d.ellipse((8, 17, 23, 32), fill=(109, 153, 146, 255), outline=INK)
+        d.ellipse((12, 21, 19, 28), fill=(39, 65, 65, 255), outline=BRASS_HI)
+        rect(d, (9, 40, 22, 45), (63, 82, 77, 255))
+        line(d, [(7, 5), (24, 5)], (196, 223, 210, 255), 2)
+        for xx in (9, 22): bolt(d, xx, 43)
+
+    elif name == "electric_pole_mk2":
+        # Insulated steel mast with three porcelain caps and a visible ground plate.
+        rect(d, (4, 11, 11, 15), (63, 75, 72, 255))
+        rect(d, (7, 3, 9, 14), (143, 160, 148, 255))
+        line(d, [(2, 5), (14, 5)], (194, 220, 208, 255), 2)
+        for xx in (3, 7, 11, 14):
+            d.ellipse((xx-1, 1, xx+1, 5), fill=(216, 231, 215, 255), outline=INK)
+        d.ellipse((6, 1, 10, 5), fill=(107, 217, 206, 255), outline=INK)
+        rect(d, (5, 13, 11, 15), (58, 62, 55, 255))
+        bolt(d, 8, 15, (147, 231, 215, 255))
+
+    elif name == "water_tank_mk2":
+        # Insulated pressure tank with a cyan liquid window and top gauge.
+        d.ellipse((2, 2, 14, 10), fill=(28, 52, 61, 255), outline=INK)
+        rect(d, (2, 6, 14, 27), (51, 101, 116, 255))
+        d.ellipse((2, 23, 14, 31), fill=(40, 75, 90, 255), outline=INK)
+        rect(d, (5, 10, 11, 24), (40, 150, 170, 255), outline=(22, 53, 65, 255))
+        rect(d, (6, 12, 8, 22), (166, 235, 228, 255), outline=None)
+        line(d, [(3, 9), (13, 9)], (199, 223, 214, 255), 1)
+        for yy in (14, 22): line(d, [(2, yy), (14, yy)], (172, 204, 199, 255), 1)
+        d.ellipse((6, 1, 10, 7), fill=(36, 56, 60, 255), outline=BRASS_HI)
+        d.ellipse((7, 2, 9, 5), fill=(227, 177, 95, 255))
+        rect(d, (1, 29, 15, 31), (81, 99, 93, 255))
+
+    elif name == "water_extractor":
+        # Compact well head over a blue groundwater basin.
+        d.ellipse((3, 9, 28, 29), fill=(30, 53, 59, 255), outline=INK)
+        d.ellipse((5, 11, 26, 27), fill=(49, 123, 143, 255), outline=(125, 201, 205, 255))
+        d.ellipse((9, 15, 22, 25), fill=(22, 72, 91, 255), outline=(164, 226, 222, 255))
+        rect(d, (12, 3, 20, 18), (97, 112, 100, 255))
+        rect(d, (13, 4, 19, 15), (57, 77, 72, 255))
+        line(d, [(11, 5), (21, 5)], BRASS_HI, 2)
+        line(d, [(17, 8), (25, 8), (25, 4), (29, 4)], (124, 217, 222, 255), 3)
+        line(d, [(17, 10), (25, 10), (25, 6), (29, 6)], (36, 77, 88, 255), 1)
+        d.ellipse((26, 2, 30, 7), fill=(70, 145, 160, 255), outline=INK)
+        for xx in (7, 24): bolt(d, xx, 29, (165, 221, 214, 255))
+
+    elif name == "water_heater":
+        # Electric immersion coil, pressure shell and temperature gauge.
+        rect(d, (4, 7, 27, 25), (72, 72, 60, 255))
+        rect(d, (6, 9, 25, 23), (119, 91, 63, 255))
+        d.ellipse((8, 10, 22, 22), fill=(44, 50, 45, 255), outline=BRASS_HI)
+        for yy in (13, 17, 20):
+            line(d, [(11, yy), (18, yy)], (255, 157, 73, 255), 2)
+        rect(d, (25, 5, 30, 12), (51, 62, 58, 255))
+        d.ellipse((25, 2, 31, 9), fill=(48, 57, 55, 255), outline=BRASS_HI)
+        d.arc((26, 3, 30, 8), start=190, end=350, fill=(255, 201, 113, 255), width=1)
+        line(d, [(4, 25), (28, 25)], (190, 135, 81, 255), 1)
+        bolt(d, 7, 7); bolt(d, 25, 22)
+
+    elif name == "boiler":
+        # Pressure vessel, hot combustion chamber and a steam stack with gauge.
+        rect(d, (4, 8, 42, 26), (76, 58, 48, 255))
+        rect(d, (6, 10, 40, 24), (142, 77, 49, 255))
+        d.ellipse((7, 9, 21, 24), fill=(53, 56, 51, 255), outline=BRASS_HI)
+        d.ellipse((9, 11, 19, 22), fill=(219, 103, 48, 255), outline=INK)
+        d.ellipse((12, 14, 17, 20), fill=(255, 198, 90, 255))
+        rect(d, (25, 12, 37, 22), (47, 58, 54, 255))
+        for xx in (27, 31, 35): line(d, [(xx, 13), (xx, 21)], (177, 206, 194, 255), 1)
+        rect(d, (30, 1, 38, 13), (60, 66, 60, 255))
+        rect(d, (32, 2, 36, 9), (153, 174, 161, 255))
+        line(d, [(29, 1), (39, 1)], (223, 231, 210, 255), 2)
+        d.ellipse((37, 5, 45, 13), fill=(39, 56, 53, 255), outline=BRASS_HI)
+        d.ellipse((40, 8, 42, 10), fill=(242, 205, 119, 255))
+        for xx in (8, 41): bolt(d, xx, 28)
+        line(d, [(6, 27), (42, 27)], (212, 146, 82, 255), 1)
+
+    elif name == "steam_turbine":
+        # Turbine housing, intake manifold and a visible condenser return loop.
+        rect(d, (4, 8, 42, 25), (43, 68, 70, 255))
+        rect(d, (6, 10, 40, 23), (82, 120, 117, 255))
+        d.ellipse((11, 9, 29, 26), fill=(34, 49, 51, 255), outline=(174, 220, 205, 255))
+        d.ellipse((14, 12, 26, 23), fill=(115, 168, 153, 255), outline=INK)
+        d.ellipse((18, 16, 22, 20), fill=(36, 61, 62, 255), outline=BRASS_HI)
+        for xx in range(15, 27, 3): line(d, [(xx, 13), (xx+1, 22)], (195, 222, 206, 255), 1)
+        rect(d, (30, 11, 39, 20), (42, 62, 68, 255))
+        line(d, [(31, 13), (36, 13), (36, 18), (40, 18)], (106, 205, 208, 255), 2)
+        line(d, [(5, 5), (13, 5), (13, 9)], (160, 219, 214, 255), 2)
+        d.ellipse((3, 3, 8, 8), fill=(49, 97, 106, 255), outline=INK)
+        line(d, [(6, 26), (41, 26)], (157, 213, 192, 255), 1)
+        for xx in (8, 38): bolt(d, xx, 28, (165, 218, 201, 255))
 
     # A tiny directional access marking makes rotations legible without labels.
     if name not in ("electric_pole", "lamp_post", "floodlight", "wind_turbine", "water_tank", "splitter"):
