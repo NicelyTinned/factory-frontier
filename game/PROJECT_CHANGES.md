@@ -43,3 +43,31 @@ The project source has been checked for delimiter/string balance, catalogue ID u
 - Build mode: tap to preview, rotate if needed, tap again (or PLACE) to confirm. CANCEL/Escape drops the preview, QUICK places on one tap.
 - Input/output port markers are much smaller.
 - All sprites were redrawn for the new sizes (`python3 tools/gen_sprites.py`).
+
+
+# Factory Frontier 1.3.0 changes (pipes, power and progression revamp)
+
+**Logistics**
+- Replaced the public conveyor/belt catalogue with separate Item Pipe MK1 and Fluid Pipe MK1 buildings. Legacy conveyors and the previous item pipe remain hidden only for save migration.
+- Pipes have four-way ports, preserve their item/fluid channels, prefer straight travel and turn through connected elbows or junctions.
+- Moving packets inside pipes are no longer drawn in the world. The inspector reports pipe contents when selected.
+- Dragging with a pipe selected auto-builds a connected Manhattan run, consuming inventory tile by tile and stopping at occupied tiles or depleted stock.
+
+**Starter progression**
+- New factories start with $650 and a starter inventory of Item Pipes, Fluid Pipes, Coal Extractor MK1, Van Depot MK1, Wind Turbine MK1, Research Center MK1 and Electric Pole MK1.
+- Added Metalworks for Iron Extractor MK1 and Smelter MK1, Waterworks for Water Pump/Water Tank, and retained the later assembly, routing and foundry progression.
+- Added Lamp Post and Floodlight as cosmetic lighting structures.
+
+**Power**
+- Wires are now directed from the first selected building to the second. Power follows only outgoing links.
+- Generators and batteries have a default 6-tile link reach; Electric Pole MK1 relays links up to 14 tiles and offers amber/blue visual wire colors. The colors are visual labels, not electrically isolated circuits.
+- Added directional arrows, a source reach preview and updated GRID/inspector explanations.
+
+**Night lighting**
+- Nights are darker, with a camera-centered flashlight controlled by the HUD or `F`.
+- Lamp Posts and Floodlights add cosmetic light pools and do not consume grid power.
+
+**Compatibility and verification**
+- Save payloads now use version 4. Old conveyors, turbo belts and the previous pipe migrate to Item Pipe MK1; old extractor, seller and lab buildings migrate to their new equivalents. Migrated old extractors are granted Metalworks access. Legacy power links are oriented away from available generators/batteries where possible; links beyond the new source reach are removed so they can be rebuilt through poles.
+- Updated the menu diorama and project documentation for the new starter factory.
+- No Tiny Engine runtime/compiler is installed in this workspace, so the in-engine launch and gameplay checks could not be run here. Static source/config/asset checks are performed before packaging.

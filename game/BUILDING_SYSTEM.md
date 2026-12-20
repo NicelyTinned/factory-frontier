@@ -1,53 +1,25 @@
 # Factory Frontier: building definitions and port system
 
-Buildings are data-driven. The catalog is in `game/building_defs.luau`; placement, collision, rotation, drawing, inspection and item routing all read the same definition.
+Buildings are data-driven. The catalogue is in `building_defs.luau`; placement, collision, rotation, drawing, inspection and routing read the same definitions.
 
-## 1. Footprints
+## Footprints and placement
 
-Every definition has a tile footprint:
+Every definition has a tile footprint such as `size = { w = 3, h = 2 }`. Tiles are 16 x 16 world pixels. The placement anchor is the top-left tile at rotation 0; the runtime rotates both the footprint and port offsets. Placement, rotation and moving validate every tile in the footprint.
 
-```lua
-size = { w = 3, h = 2 }
-```
+Ordinary buildings use tap-to-preview placement. Item Pipe and Fluid Pipe support drag auto-build: each drag segment is laid as an axis-aligned connected path, with one elbow where a segment changes axis. Runs stop at occupied tiles or when stock is depleted. Existing tiles of the selected pipe type can be traversed without consuming another pipe.
 
-The dimensions are measured in map tiles, not pixels. The tile size is exactly `16x16` world pixels, matching the grass textures. A `3x2` footprint therefore occupies `48x32` world pixels before zoom. `2x4`, `3x3`, `4x5`, and other positive integer footprints work the same way.
+## Textures and procedural art
 
-The placement tile is the building's top-left tile at rotation 0. The runtime rotates the footprint and every port together. For 90-degree rotations, the occupied width and height swap. Placement, rotation and moving check every tile in the footprint, not only the anchor tile.
+A definition may provide a PNG texture relative to `game/`, for example `texture = "spr/buildings/my_machine.png"`. The renderer scales textures to the building footprint. Where a texture is absent, it uses procedural colored building art. Pipe bodies and connected elbows are drawn from the live neighboring pipe layout.
 
-## 2. Building textures and previews
+## Port definitions
 
-Every building can use a PNG texture from `game/spr/`. The catalog already assigns a standard path to each built-in building:
-
-```lua
-texture = "spr/buildings/conveyor.png",
-```
-
-Put the matching PNG at `game/spr/buildings/conveyor.png`. Use a transparent background where needed. The recommended native image size is the footprint in tiles multiplied by 16 pixels: a `1x1` building is `16x16`, a `2x2` building is `32x32`, and a `3x2` building is `48x32`. The renderer scales the image to the building footprint, so other image sizes still work.
-
-The same texture is used for the placed building, the translucent placement ghost, the build-inventory icon, and the shop-card icon. Icons preserve the building's footprint aspect ratio. If a texture is missing, the game keeps using its procedural colored building art and short text icon.
-
-The renderer does not rotate image pixels. A single `texture` is stretched into the rotated footprint. For art that must face the correct direction, add optional pre-rotated images:
-
-```lua
-texture = "spr/buildings/conveyor.png",
-textureRotations = {
-    east = "spr/buildings/conveyor_east.png",
-    south = "spr/buildings/conveyor_south.png",
-    west = "spr/buildings/conveyor_west.png",
-    north = "spr/buildings/conveyor_north.png",
-},
-```
-
-The `texture` is the fallback for any direction without a matching entry. Icons use the east/default texture. For rectangular buildings, make each rotated image match the rotated footprint dimensions. Texture paths are relative to the `game/` folder.
-
-## 3. Port definitions
-
-Ports belong to the building definition and use tile offsets from its unrotated top-left tile:
+Ports are tile-relative and have a `channel` (`"item"` or `"fluid"`):
 
 ```lua
 ports = {
     {
-        id = "ore_in_top",
+        id = "ore_in",
         role = "input",
         channel = "item",
         x = 0,
@@ -59,7 +31,7 @@ ports = {
         id = "plate_out",
         role = "output",
         channel = "item",
-        x = 2,
+        x = 1,
         y = 0,
         side = 0,
         accepts = { "plate" },
@@ -69,74 +41,63 @@ ports = {
 
 Port fields:
 
-- `id`: unique name inside the building definition. Recipes can target an output by this name.
+- `id`: unique port name inside a building definition.
 - `role`: `input` or `output`.
-- `channel`: currently the item simulation supports `item` ports.
-- `x`, `y`: tile offsets from the top-left corner at rotation 0.
-- `side`: outward-facing side: `0=east`, `1=south`, `2=west`, `3=north`.
-- `accepts`: optional item-kind filter. Omit it to accept any item kind.
+- `channel`: `item` or `fluid`. A connection only works when both ports use the same channel.
+- `x`, `y`: tile offset from the building's unrotated top-left corner.
+- `side`: outward direction (`0=east`, `1=south`, `2=west`, `3=north`).
+- `accepts`: optional list of item kinds accepted by this port.
 
-A port sits on a tile in the building's footprint. For a connection, an output port's adjacent tile must contain a building input port facing back toward the output. The ports must both be on the `item` channel, and the input must accept the moving item's kind. Connections are spatial and automatic; the separate WIRE tool still draws the game's cable links.
+An output connects to an adjacent input facing the opposite direction. Ports are spatial and automatic; electrical wires are a separate system. The inspector shows port names, channel and facing.
 
-A building may have any number of input and output ports, including several ports on different tiles of the same edge. The inspector shows port names, positions and facing after rotation. Selected buildings show cyan input markers and orange output markers.
+## Pipe routing and visibility
 
-## 4. Built-in machine behaviors
+`Item Pipe MK1` and `Fluid Pipe MK1` each expose four input and four output ports on their own channel. On arrival, a pipe checks connected exits other than the side the packet entered from. It prefers continuing straight; when straight ahead is not connected, it chooses a connected turn. At a junction, connected alternatives are selected in round-robin order. The pipe does not require the player to rotate each tile to build a corner.
 
-A definition's `machine` selects a runtime behavior:
+Moving packets inside pipes are hidden in the normal world view. When a pipe is selected with **INSPECT**, its inspector reports the kinds and counts currently flowing through it. Fluid Tanks report their stored amount.
 
-| `machine` | Behavior and useful definition fields |
+## Built-in machine behaviors
+
+| `machine` | Behavior |
 |---|---|
-| `producer` | Periodically creates `product` at a connected output port; set `interval` |
-| `belt` | Moves an item from its input to its output; set `speed` |
-| `pipe` | Four-way conduit; keeps an item travelling in its incoming direction |
-| `splitter` | Sends each item to the next connected output port in round-robin order |
-| `router` | Selects a connected output port whose `accepts` filter matches the item kind |
-| `recipe` | Buffers items from input ports and runs a recipe when its inputs and every required output connection are ready |
-| `seller` | Consumes incoming items and adds Money |
-| `lab` | Consumes incoming items and adds RP |
+| `producer` | Creates `product` at a connected output on `interval`. Use `productChannel = "fluid"` for fluid products. |
+| `pipe` | Moves packets through connected four-way ports on the definition's channel. |
+| `splitter` | Sends packets across connected outputs in round-robin order. |
+| `router` | Selects connected outputs whose `accepts` filter matches the packet kind. |
+| `recipe` | Buffers item inputs and runs once all required output ports are connected. |
+| `seller` | Consumes incoming item packets and adds Money. |
+| `lab` | Consumes incoming item packets and adds Research Points. |
+| `fluid_tank` | Consumes incoming fluid packets and stores them up to `fluidCapacity`. |
+| `generator` | Produces electrical power. Use `power.wind = true` for wind variation. |
+| `pole` | Relays outgoing power links; `power.wireReach` sets its range. |
+| `light` | Adds cosmetic lighting at night through `lightRadius` and `lightColor`. |
 
-A recipe looks like this:
+Recipes use input counts and output ports:
 
 ```lua
 recipe = {
-    inputs = { plate = 2, ore = 1 },
+    inputs = { ore = 1 },
     outputs = {
-        { item = "gear", count = 1, port = "gear_out" },
-        { item = "slag", count = 1, port = "slag_out" },
+        { item = "plate", count = 1, port = "plate_out" },
     },
-    seconds = 1.25,
+    seconds = 1.0,
 }
 ```
 
-Each recipe input is a physical item count stored in the machine's internal buffer. Each output entry names the item to create, the amount, and optionally the exact output port. A recipe waits instead of consuming its inputs until all listed outputs have compatible, connected ports. This is useful for by-products such as the Foundry's slag.
+## Current progression catalogue
 
-## 5. Add a new building
+Starter buildings: Item Pipe MK1, Fluid Pipe MK1, Coal Extractor MK1, Van Depot MK1, Wind Turbine MK1, Research Center MK1 and Electric Pole MK1. The starter pole supports two visual wire colors and 14-tile reach.
 
-1. Add a definition to `building_defs.luau` with a unique `id`, `name`, `cost`, `size`, `machine`, and `ports`.
-2. Choose one of the built-in machine behaviors above. For a recipe machine, define `recipe.inputs`, `recipe.outputs`, and `recipe.seconds`.
-3. If it should be research-locked, set `tech = "your_tech_id"` and add a matching entry to `TECH` in `main.luau` whose `unlocks` field is the building ID.
-4. Start a new factory or load a save. The shop, build inventory, footprint checks, renderer, port markers, inspector and routing system pick up the definition automatically.
+Research-gated additions include Iron Extractor MK1 and Smelter MK1 (Metalworks), Water Pump MK1 and Water Tank MK1 (Waterworks), Assembler (Mechanical Assembly), Splitter (Smart Routing), Foundry (Heavy Foundry), Assembly Plant (Industrial Assembly) and Sorting Hub (Item Routing Matrix). Lamp Post and Floodlight are cosmetic lighting structures.
 
-For a custom behavior that does not fit these machine types, add a new machine case to `routeItem()` and/or `updateFactory()` in `main.luau`. The footprint and port system itself does not need to be rewritten.
+Legacy definitions remain hidden in the catalogue only so old saves can be migrated or retained. They are not shown in the shop.
 
-## 6. Included examples
+## Add a building
 
-- `Extractor`, `Market Dock`, `Research Lab`, `Smelter`: `2x2`. `Assembler`: `3x2`. Conveyor, Turbo Belt, Splitter and Item Pipe stay `1x1`.
-- `Foundry`: `3x3`, two west-side ore inputs, east-side plate and slag outputs.
-- `Assembly Plant`: `4x3`, two separate plate inputs, one gear output.
-- `Sorting Hub`: `3x4`, four input offsets and four item-filtered output offsets.
-- `Item Pipe`: `1x1`, four input and four output ports.
+1. Add a unique definition to `building_defs.luau` with `id`, `name`, `cost`, `size`, `machine` and `ports`.
+2. Choose a built-in machine behavior or add a case to `routeItem()` / `updateFactory()` in `main.luau`.
+3. For a research-gated building, set `tech` to a matching ID in the `TECH` table.
+4. Add `power` fields if the building consumes, generates or stores electricity. To add a relaying pole, set `machine = "pole"` and `power.wireReach`.
+5. Start a new factory or load a save. The shop, inventory, footprint checks, renderer, inspector and routing system read from the catalogue.
 
-The building save payload stores the building type, anchor tile, rotation, machine buffers and routing cursor. Port layouts are read from the catalog when a save is loaded, so saved factories retain the current definitions.
-
-Built-in texture filenames are `extractor.png`, `conveyor.png`, `seller.png`, `lab.png`, `smelter.png`, `assembler.png`, `fast_belt.png`, `splitter.png`, `pipe.png`, `foundry.png`, `assembly_plant.png`, and `sorting_hub.png`, all under `game/spr/buildings/`.
-
-
-## 7. Custom building tutorial
-
-For a step-by-step guide to drawing sprites, adding catalogue entries, choosing machine behaviors, wiring item ports and assigning electrical demand/generation/storage, see `CUSTOM_BUILDINGS_TUTORIAL.md` and `POWER_SYSTEM.md`.
-
-## Placement flow and gauges
-
-- Build mode is a two-step flow: pick a building in the drawer, tap the map to preview it (the tapped tile is the middle of the footprint), rotate with ROTATE or `R`, then tap the preview again, press PLACE, or press Enter. Escape or CANCEL drops the preview. The QUICK toggle in the drawer places on the first tap instead (handy for belts).
-- A building definition may include `gauge = { x, y, w, h }`, a pixel rectangle inside its sprite that the game fills with the live battery charge.
+See `CUSTOM_BUILDINGS_TUTORIAL.md` and `POWER_SYSTEM.md` for more examples.

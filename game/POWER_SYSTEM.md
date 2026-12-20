@@ -2,43 +2,35 @@
 
 ## Core units
 
-- `generateW`: generator output in watts (J/s).
+- `generateW`: generator output in watts (joules per second).
 - `demandW`: machine demand in watts.
 - `energyJ`: battery state of charge in joules.
 - `storageJ`: maximum battery capacity in joules.
-- `maxChargeW` / `maxDischargeW`: battery power limits in watts.
+- `maxChargeW` / `maxDischargeW`: battery power limits.
 
-For a constant power level, energy is `watts * seconds`. The simulation uses seconds from the frame delta, so stored energy changes smoothly rather than in whole-second jumps.
+Energy changes with frame time: `energyJ = powerW * seconds`. The simulation uses the frame delta so charging and discharging are smooth.
 
-## Add electricity to a building
+## Power definitions
 
-A consumer can add this field to any existing building definition:
-
-```lua
-power = {
-    demandW = 90,
-    priority = 2,
-}
-```
-
-A generator uses:
+A consumer can declare:
 
 ```lua
-power = {
-    generateW = 600,
-}
+power = { demandW = 90, priority = 2 }
 ```
 
-A solar generator uses the same output field plus `solar = true`; its output is multiplied by the current daylight factor:
+A generator can declare:
 
 ```lua
-power = {
-    generateW = 520,
-    solar = true,
-}
+power = { generateW = 430, wind = true }
 ```
 
-A battery uses:
+A relay pole can declare:
+
+```lua
+power = { wireReach = 14, wireColors = 2 }
+```
+
+A battery can declare:
 
 ```lua
 power = {
@@ -49,28 +41,33 @@ power = {
 }
 ```
 
-`roundTripEfficiency` is split between charging and discharging. A 0.92 setting therefore stores and later returns roughly 92% of the energy that passes through a complete cycle.
+## Directed wires and reach
 
-## Grid connection rules
+The **WIRE** tool creates a directed connection. Tap the source building first, then the destination. Electricity flows only from the first building to the second; it does not flow backwards. To branch power, create additional outgoing connections from the same source or pole. Poles can relay power along their own outgoing links, but an unpowered pole cannot create a live network on its own.
 
-The existing **WIRE** tool creates power-grid links between two buildings. A cable can connect buildings up to 24 tiles apart. New links use `maxW = 1800`. Efficiency is calculated from Manhattan cable length with `clamp(0.995 - distance * 0.0004, 0.90, 0.995)`, so long runs have slightly larger transmission losses. Version-2 saves without cable properties are loaded with 1,800 W capacity and 98.5% efficiency.
+Reach is measured in Euclidean tile distance between building centers. Generators and batteries have a default reach of 6 tiles. Electric Pole MK1 has 14-tile reach. The source's range is shown while choosing the destination. If a destination is out of range, place a pole between the two points and connect the chain in the correct direction.
 
-Buildings connected by one or more wires form a network. Item movement still uses the separate spatial item-port system. A WIRE link does not connect item ports, and item ports do not carry electricity.
+Each link has `maxW = 1800` and an efficiency derived from length. Consumers are supplied from live generators and charged batteries along directed paths. The allocator uses connected components for dashboard grouping, but only follows outgoing edges when deciding which buildings can receive power.
+
+Two wire colors are available: amber and blue. They are visual labels to help distinguish links. They do **not** create electrically isolated networks; both colors share the same power allocation and cable capacity rules.
+
+## Power allocation
 
 The allocator:
 
-1. Finds connected components in the building/cable graph.
-2. Totals available generator output, machine demand and battery capability.
-3. Applies average cable efficiency and aggregate cable capacity.
-4. Supplies consumers in descending `power.priority` order.
-5. Slows machines according to `powerRatio`, from 0 (blackout) to 1 (full supply).
-6. Discharges batteries for shortages and charges them with unused generation.
-7. Reports delivered power, stored energy, estimated losses and outages to the GRID screen.
+1. Groups buildings connected by wire endpoints for dashboard display.
+2. Starts reachability from live generators and charged batteries.
+3. Follows wires only from `from` to `to`.
+4. Totals generation, consumer demand, battery capability and link capacity.
+5. Supplies consumers by descending `power.priority` (equal priorities use building ID order).
+6. Scales powered production and transport by `powerRatio`, from 0 to 1.
+7. Charges batteries from surplus generation and discharges them for shortages.
+8. Reports delivery, storage, losses and outages on the GRID screen.
 
-Priority guidance: 3 for critical production, 2 for normal logistics/production, and 1 for optional systems. Equal-priority machines are allocated in building-ID order for deterministic behavior.
+Typical priorities are 3 for critical production, 2 for normal equipment and 1 for optional equipment. The current model aggregates cable capacity and average efficiency within a group; it is not a full nodal voltage/current solver.
 
-## Extending the simulation
+## Starter power plan
 
-The allocator is `allocatePower(dt)` in `main.luau`. `powerOutputFor(building, dt)` calculates variable generation. The grid dashboard is `drawPowerDashboard()`. Power properties are read from the building catalogue, so most new electrical buildings need no custom simulation code.
+Wind Turbine MK1 provides the initial generation. Place an Electric Pole MK1 within six tiles of the turbine, connect turbine -> pole, and then add directed links from the pole to starter machines or to other poles. The pole extends the next cable segment's range to 14 tiles. Keep arrow direction in mind: a machine receiving power does not automatically pass it onward.
 
-For more detailed electrical engineering, extend the allocator with per-edge current flow, separate voltage tiers, transformer conversion, fuse trips, or fuel-backed generators. The current system uses connected components and aggregate cable capacity; it does not yet solve a full nodal voltage/current network.
+The camera flashlight is not a power consumer. Lamp Posts and Floodlights are cosmetic night-light sources and also do not consume grid power.

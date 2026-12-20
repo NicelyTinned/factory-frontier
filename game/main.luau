@@ -1,7 +1,7 @@
 -- Factory Frontier
 -- A touch-friendly factory sandbox built entirely inside game/.
--- The map is 1000 x 1000 grass tiles. Items move through machines and belts;
--- only Money and Research Points are currencies.
+-- The map is a 1000 x 1000 grass-tile grid. Items and fluids move through
+-- channel-matched pipes; only Money and Research Points are currencies.
 
 local Json = require("@engine/json")
 local Audio = require("@engine/audio")
@@ -38,11 +38,13 @@ local money = 420
 local rp = 0
 local nextBuildingId = 1
 local selectedBuilding = nil
-local selectedBuild = "conveyor"
+local selectedBuild = "item_pipe"
 local buildRotation = 0
 local buildInventoryPage = 1
 local currentTool = "build"
 local wireStart = nil
+local wireColorIndex = 1
+local flashlightEnabled = true
 local moveBuildingId = nil
 local selectedSave = 1
 local savePage = 1
@@ -66,13 +68,13 @@ local powerWarnCooldown = 0
 local wasBrownout = false
 
 local TECH = {
-    { id = "metalworks", name = "Metalworks", tier = 1, cost = 18, desc = "Unlocks the Smelter and turns raw ore into plates.", unlocks = "smelter" },
-    { id = "fast_logistics", name = "Turbo Logistics", tier = 1, cost = 32, desc = "Unlocks faster conveyor belts.", unlocks = "fast_belt" },
-    { id = "assembly", name = "Mechanical Assembly", tier = 2, cost = 58, requires = "metalworks", desc = "Unlocks the Assembler and the gear production chain.", unlocks = "assembler" },
-    { id = "automation", name = "Smart Routing", tier = 2, cost = 86, requires = "fast_logistics", desc = "Unlocks splitters for branching factory lines.", unlocks = "splitter" },
-    { id = "foundry_tech", name = "Heavy Foundry", tier = 2, cost = 105, requires = "metalworks", desc = "Unlocks a 3x3 multi-port foundry with two input and two output ports.", unlocks = "foundry" },
-    { id = "assembly_plant_tech", name = "Industrial Assembly", tier = 3, cost = 155, requires = "assembly", desc = "Unlocks a 4x3 plant with separate inlets for each plate feed.", unlocks = "assembly_plant" },
-    { id = "sorting_hub_tech", name = "Item Routing Matrix", tier = 3, cost = 125, requires = "automation", desc = "Unlocks a 3x4 item router with four filtered output lines.", unlocks = "sorting_hub" },
+    { id = "metalworks", name = "Metalworks", tier = 1, cost = 20, desc = "Unlocks iron extraction and the smelter for turning ore into plates.", unlocks = "smelter" },
+    { id = "waterworks", name = "Waterworks", tier = 1, cost = 16, desc = "Unlocks water pumps and fluid storage.", unlocks = "water_pump" },
+    { id = "assembly", name = "Mechanical Assembly", tier = 2, cost = 58, requires = "metalworks", desc = "Unlocks the Assembler and gear production.", unlocks = "assembler" },
+    { id = "automation", name = "Smart Routing", tier = 2, cost = 86, requires = "assembly", desc = "Unlocks splitters for branching factory lines.", unlocks = "splitter" },
+    { id = "foundry_tech", name = "Heavy Foundry", tier = 2, cost = 105, requires = "metalworks", desc = "Unlocks a multi-port foundry for plates and slag.", unlocks = "foundry" },
+    { id = "assembly_plant_tech", name = "Industrial Assembly", tier = 3, cost = 155, requires = "assembly", desc = "Unlocks a larger plant with separate plate inlets.", unlocks = "assembly_plant" },
+    { id = "sorting_hub_tech", name = "Item Routing Matrix", tier = 3, cost = 125, requires = "automation", desc = "Unlocks a router with four filtered output lines.", unlocks = "sorting_hub" },
 }
 
 local function clamp(value, low, high)
@@ -92,7 +94,10 @@ local function def(id)
     for _, d in ipairs(BUILDINGS) do
         if d.id == id then return d end
     end
-    return BUILDINGS[2]
+    for _, d in ipairs(BUILDINGS) do
+        if d.id == "item_pipe" then return d end
+    end
+    return BUILDINGS[1]
 end
 
 -- Building textures use one default image plus optional pre-rotated variants.
@@ -223,9 +228,10 @@ local function canPlaceBuilding(id, gx, gy, direction, ignoreId)
     return true
 end
 
-local function portAt(building, gx, gy, role, side, itemKind)
+local function portAt(building, gx, gy, role, side, itemKind, channel)
+    channel = channel or "item"
     for _, sourcePort in ipairs(def(building.type).ports or {}) do
-        if sourcePort.role == role and (sourcePort.channel or "item") == "item" then
+        if sourcePort.role == role and (sourcePort.channel or "item") == channel then
             local port = orientedPort(building, sourcePort)
             if port.gx == gx and port.gy == gy and (side == nil or port.side == side) and (itemKind == nil or portAccepts(port, itemKind)) then
                 return port
@@ -300,6 +306,7 @@ local function addBuilding(id, gx, gy, direction, level)
         routeCursor = 0,
         produced = 0,
         energyJ = 0,
+        fluidAmount = 0,
         powerRatio = 0,
     }
     nextBuildingId += 1
@@ -310,11 +317,79 @@ end
 
 local function removeWiresFor(id)
     for i = #wires, 1, -1 do
-        if wires[i].a == id or wires[i].b == id then table.remove(wires, i) end
+        local wire = wires[i]
+        if (wire.from or wire.a) == id or (wire.to or wire.b) == id then table.remove(wires, i) end
+    end
+end
+
+local function pruneOutOfRangeWires()
+    local byId = {}
+    for _, building in ipairs(buildings) do byId[building.id] = building end
+    local removed = 0
+    for i = #wires, 1, -1 do
+        local wire = wires[i]
+        local source = byId[wire.from or wire.a]
+        local target = byId[wire.to or wire.b]
+        local invalid = not source or not target or source.id == target.id
+        if not invalid then
+            local sourceW, sourceH = footprintSize(source.type, source.dir)
+            local targetW, targetH = footprintSize(target.type, target.dir)
+            local ax, ay = (source.gx + sourceW * 0.5) * TILE, (source.gy + sourceH * 0.5) * TILE
+            local bx, by = (target.gx + targetW * 0.5) * TILE, (target.gy + targetH * 0.5) * TILE
+            local distance = math.sqrt((ax - bx)^2 + (ay - by)^2) / TILE
+            local reach = (def(source.type).power or {}).wireReach or 6
+            invalid = distance > reach + 0.001
+        end
+        if invalid then
+            table.remove(wires, i)
+            removed += 1
+        end
+    end
+    return removed
+end
+
+local function orientLegacyWiresFromSources(legacyPairs)
+    if #legacyPairs == 0 then return end
+    local byId, neighbors, distance = {}, {}, {}
+    for _, building in ipairs(buildings) do
+        byId[building.id] = building
+        neighbors[building.id] = {}
+        local power = def(building.type).power or {}
+        if (power.generateW or 0) > 0 or (power.storageJ and (building.energyJ or 0) > 0) then
+            distance[building.id] = 0
+        end
+    end
+    for _, pair in ipairs(legacyPairs) do
+        if byId[pair.a] and byId[pair.b] then
+            neighbors[pair.a][#neighbors[pair.a] + 1] = pair.b
+            neighbors[pair.b][#neighbors[pair.b] + 1] = pair.a
+        end
+    end
+    local queue = {}
+    for id in pairs(distance) do queue[#queue + 1] = id end
+    local head = 1
+    while head <= #queue do
+        local id = queue[head]
+        head += 1
+        for _, nextId in ipairs(neighbors[id] or {}) do
+            if distance[nextId] == nil then
+                distance[nextId] = distance[id] + 1
+                queue[#queue + 1] = nextId
+            end
+        end
+    end
+    for _, pair in ipairs(legacyPairs) do
+        local fromDistance, toDistance = distance[pair.a], distance[pair.b]
+        if fromDistance and toDistance and fromDistance > toDistance then
+            wires[pair.index].from, wires[pair.index].to = pair.b, pair.a
+        elseif fromDistance and toDistance and fromDistance < toDistance then
+            wires[pair.index].from, wires[pair.index].to = pair.a, pair.b
+        end
     end
 end
 
 local function newFactory()
+    clock = 0
     buildings = {}
     buildingAt = {}
     items = {}
@@ -323,19 +398,27 @@ local function newFactory()
     powerSummary = { generationW = 0, demandW = 0, servedW = 0, storedJ = 0, lossW = 0, networks = 0 }
     inventory = {}
     for _, definition in ipairs(BUILDINGS) do inventory[definition.id] = 0 end
+    inventory.item_pipe = 16
+    inventory.fluid_pipe = 10
+    inventory.coal_extractor = 1
+    inventory.van_depot = 1
+    inventory.wind_turbine = 1
+    inventory.research_center = 1
+    inventory.electric_pole = 6
     unlocked = {}
     for _, tech in ipairs(TECH) do unlocked[tech.id] = false end
     money, rp = 650, 0
     nextBuildingId = 1
     selectedBuilding, moveBuildingId, wireStart = nil, nil, nil
+    wireColorIndex, flashlightEnabled = 1, true
     pendingPlace = nil
-    currentTool, selectedBuild, buildRotation = "build", "conveyor", 0
+    currentTool, selectedBuild, buildRotation = "build", "item_pipe", 0
     buildInventoryPage = 1
     local cx, cy = 500, 500
     autosaveTimer = 0
     camera.x, camera.y, camera.zoom = (cx + 0.5) * TILE, (cy + 0.5) * TILE, 1.0
     screen = "game"
-    say("Empty site ready. Buy a power source and start building.")
+    say("Starter kit ready: connect the wind turbine through poles, then start extracting coal.")
 end
 
 local function cleanName(name)
@@ -369,20 +452,20 @@ local function savePayload(name)
             id = b.id, type = b.type, gx = b.gx, gy = b.gy, dir = b.dir,
             level = b.level, timer = b.timer, buffer = b.buffer, buffers = table.clone(b.buffers or {}),
             split = b.split, routeCursor = b.routeCursor or 0, produced = b.produced,
-            energyJ = b.energyJ or 0,
+            energyJ = b.energyJ or 0, fluidAmount = b.fluidAmount or 0,
         }
     end
     for _, it in ipairs(items) do
         savedItems[#savedItems + 1] = {
             gx = it.gx, gy = it.gy, dir = it.dir, progress = it.progress,
-            kind = it.kind, wait = it.wait or 0, pendingRoute = it.pendingRoute == true,
+            kind = it.kind, channel = it.channel or "item", wait = it.wait or 0, pendingRoute = it.pendingRoute == true,
         }
     end
     for _, wire in ipairs(wires) do
-        savedWires[#savedWires + 1] = { a = wire.a, b = wire.b, maxW = wire.maxW or 1800, efficiency = wire.efficiency or 0.985 }
+        savedWires[#savedWires + 1] = { from = wire.from or wire.a, to = wire.to or wire.b, color = wire.color or 1, maxW = wire.maxW or 1800, efficiency = wire.efficiency or 0.985 }
     end
     return {
-        version = 3, name = name, money = money, rp = rp,
+        version = 4, name = name, money = money, rp = rp, flashlightEnabled = flashlightEnabled, wireColorIndex = wireColorIndex,
         buildings = savedBuildings, items = savedItems, wires = savedWires,
         inventory = table.clone(inventory), unlocked = table.clone(unlocked),
         nextBuildingId = nextBuildingId,
@@ -431,8 +514,27 @@ local function applyPayload(data)
     buildings = data.buildings or {}
     items = data.items or {}
     wires = data.wires or {}
-    inventory = data.inventory or {}
+    local legacyIds = {
+        conveyor = "item_pipe", fast_belt = "item_pipe", pipe = "item_pipe",
+        extractor = "iron_extractor", seller = "van_depot", lab = "research_center",
+    }
+    local migratedExtractor = false
+    for _, b in ipairs(buildings) do
+        if b.type == "extractor" then migratedExtractor = true end
+        b.type = legacyIds[b.type] or b.type
+    end
+    local oldInventory = data.inventory or {}
+    if (tonumber(oldInventory.extractor) or 0) > 0 then migratedExtractor = true end
+    inventory = {}
+    for _, definition in ipairs(BUILDINGS) do inventory[definition.id] = 0 end
+    for oldId, count in pairs(oldInventory) do
+        local newId = legacyIds[oldId] or oldId
+        if inventory[newId] ~= nil then inventory[newId] += tonumber(count) or 0 end
+    end
     unlocked = data.unlocked or {}
+    if migratedExtractor then unlocked.metalworks = true end
+    flashlightEnabled = data.flashlightEnabled ~= false
+    wireColorIndex = clamp(tonumber(data.wireColorIndex) or 1, 1, 2)
     money = tonumber(data.money) or 0
     rp = tonumber(data.rp) or 0
     nextBuildingId = tonumber(data.nextBuildingId) or (#buildings + 1)
@@ -448,16 +550,27 @@ local function applyPayload(data)
         b.routeCursor = b.routeCursor or 0
         b.produced = b.produced or 0
         b.energyJ = math.max(0, tonumber(b.energyJ) or 0)
+        b.fluidAmount = math.max(0, tonumber(b.fluidAmount) or 0)
         b.powerRatio = 0
         b.level = b.level or 1
         if b.id >= nextBuildingId then nextBuildingId = b.id + 1 end
     end
-    for _, wire in ipairs(wires) do
+    local legacyWirePairs = {}
+    for index, wire in ipairs(wires) do
+        local isLegacy = wire.from == nil and wire.to == nil and wire.a ~= nil and wire.b ~= nil
+        wire.from = tonumber(wire.from or wire.a)
+        wire.to = tonumber(wire.to or wire.b)
+        if isLegacy then legacyWirePairs[#legacyWirePairs + 1] = { index = index, a = wire.from, b = wire.to } end
+        wire.color = clamp(tonumber(wire.color) or 1, 1, 2)
         wire.maxW = tonumber(wire.maxW) or 1800
         wire.efficiency = clamp(tonumber(wire.efficiency) or 0.985, 0.5, 1)
+        wire.lastW = 0
     end
+    orientLegacyWiresFromSources(legacyWirePairs)
+    local removedLegacyWires = pruneOutOfRangeWires()
     for _, it in ipairs(items) do
         it.progress = it.progress or 0
+        it.channel = it.channel or "item"
         it.wait = it.wait or 0
         it.pendingRoute = it.pendingRoute == true
     end
@@ -477,7 +590,11 @@ local function applyPayload(data)
     pendingPlace = nil
     screen = "game"
     autosaveTimer = 0
-    say("Factory loaded.", "quiet")
+    if removedLegacyWires > 0 then
+        say("Factory loaded. " .. removedLegacyWires .. " out-of-range wire(s) were removed; reconnect them through poles.", "quiet")
+    else
+        say("Factory loaded.", "quiet")
+    end
     return true
 end
 
@@ -511,17 +628,18 @@ local function isUnlocked(building)
     return not building.tech or unlocked[building.tech] == true
 end
 
-local function connectedOutputPort(building, itemKind, preferredId, desiredSide, roundRobin)
+local function connectedOutputPort(building, itemKind, preferredId, desiredSide, roundRobin, channel)
+    channel = channel or "item"
     local candidates = {}
     for _, sourcePort in ipairs(def(building.type).ports or {}) do
-        if sourcePort.role == "output" and (sourcePort.channel or "item") == "item"
+        if sourcePort.role == "output" and (sourcePort.channel or "item") == channel
             and (not preferredId or sourcePort.id == preferredId) then
             local port = orientedPort(building, sourcePort)
             if (desiredSide == nil or port.side == desiredSide) and portAccepts(port, itemKind) then
                 local dx, dy = directionDelta(port.side)
                 local nextX, nextY = port.gx + dx, port.gy + dy
                 local destination = atTile(nextX, nextY)
-                if destination and portAt(destination, nextX, nextY, "input", (port.side + 2) % 4, itemKind) then
+                if destination and portAt(destination, nextX, nextY, "input", (port.side + 2) % 4, itemKind, channel) then
                     candidates[#candidates + 1] = port
                 end
             end
@@ -535,11 +653,38 @@ local function connectedOutputPort(building, itemKind, preferredId, desiredSide,
     return candidates[1]
 end
 
-local function spawnAtOutput(building, itemKind, port)
+-- A conduit prefers to continue straight, but will take any connected side
+-- other than the side it entered from. This is what makes pipe bends work.
+local function connectedPipeOutput(building, itemKind, incomingDirection, channel)
+    channel = channel or "item"
+    local candidates = {}
+    local straight = nil
+    local backDirection = (incomingDirection + 2) % 4
+    for _, sourcePort in ipairs(def(building.type).ports or {}) do
+        if sourcePort.role == "output" and (sourcePort.channel or "item") == channel then
+            local port = orientedPort(building, sourcePort)
+            if port.side ~= backDirection and portAccepts(port, itemKind) then
+                local dx, dy = directionDelta(port.side)
+                local nx, ny = port.gx + dx, port.gy + dy
+                local destination = atTile(nx, ny)
+                if destination and portAt(destination, nx, ny, "input", (port.side + 2) % 4, itemKind, channel) then
+                    if port.side == incomingDirection then straight = port
+                    else candidates[#candidates + 1] = port end
+                end
+            end
+        end
+    end
+    if straight then return straight end
+    if #candidates == 0 then return nil end
+    building.routeCursor = (building.routeCursor or 0) + 1
+    return candidates[((building.routeCursor - 1) % #candidates) + 1]
+end
+
+local function spawnAtOutput(building, itemKind, port, channel)
     if not port then return false end
     items[#items + 1] = {
         gx = port.gx, gy = port.gy, dir = port.side,
-        progress = 0, kind = itemKind, wait = 0.18, pendingRoute = false,
+        progress = 0, kind = itemKind, channel = channel or port.channel or "item", wait = 0.18, pendingRoute = false,
     }
     building.produced = (building.produced or 0) + 1
     return true
@@ -624,7 +769,7 @@ end
 
 local function resolvePendingRoute(item, building)
     local machine = def(building.type).machine
-    local port = connectedOutputPort(building, item.kind, nil, nil, machine == "splitter")
+    local port = connectedOutputPort(building, item.kind, nil, nil, machine == "splitter", item.channel or "item")
     if not port then return false end
     setItemOnPort(item, port, 0.06)
     return true
@@ -636,6 +781,7 @@ local function routeItem(item, dt)
         return true
     end
 
+    local channel = item.channel or "item"
     local source = atTile(item.gx, item.gy)
     if item.pendingRoute then
         if source and resolvePendingRoute(item, source) then return true end
@@ -661,11 +807,12 @@ local function routeItem(item, dt)
         if not tileInside(nx, ny) then item.progress = 0.96 return true end
         local destination = atTile(nx, ny)
         if not destination then item.progress = 0.96 return true end
-        local inputPort = portAt(destination, nx, ny, "input", (item.dir + 2) % 4, item.kind)
+        local inputPort = portAt(destination, nx, ny, "input", (item.dir + 2) % 4, item.kind, channel)
         if not inputPort then item.progress = 0.96 return true end
 
-        local machine = def(destination.type).machine
-        local destinationDemand = (def(destination.type).power or {}).demandW or 0
+        local destinationDefinition = def(destination.type)
+        local machine = destinationDefinition.machine
+        local destinationDemand = (destinationDefinition.power or {}).demandW or 0
         if destinationDemand > 0 and (destination.powerRatio or 0) <= 0 then
             item.progress = 0.96
             return true
@@ -673,14 +820,15 @@ local function routeItem(item, dt)
         item.progress -= 1
 
         if machine == "belt" then
-            local outputPort = portAt(destination, nx, ny, "output", nil, item.kind)
+            local outputPort = portAt(destination, nx, ny, "output", nil, item.kind, channel)
             if not outputPort then item.progress = 0.96 return true end
             item.gx, item.gy = nx, ny
             item.dir = outputPort.side
         elseif machine == "pipe" then
-            local outputPort = portAt(destination, nx, ny, "output", item.dir, item.kind)
+            local outputPort = connectedPipeOutput(destination, item.kind, item.dir, channel)
             if not outputPort then item.progress = 0.96 return true end
             item.gx, item.gy = nx, ny
+            item.dir = outputPort.side
         elseif machine == "splitter" or machine == "router" then
             item.gx, item.gy = nx, ny
             item.pendingRoute = true
@@ -689,12 +837,14 @@ local function routeItem(item, dt)
                 return true
             end
         elseif machine == "recipe" then
+            if channel ~= "item" then item.progress = 0.96 return true end
             destination.buffers = destination.buffers or {}
             destination.buffers[item.kind] = (destination.buffers[item.kind] or 0) + 1
             removeItem(item)
             tryRunRecipe(destination)
             return false
         elseif machine == "seller" then
+            if channel ~= "item" then item.progress = 0.96 return true end
             money += sellValue(item.kind) * (destination.level or 1)
             destination.produced = (destination.produced or 0) + 1
             if destination.produced % 5 == 0 then
@@ -703,8 +853,15 @@ local function routeItem(item, dt)
             removeItem(item)
             return false
         elseif machine == "lab" then
-            local points = if item.kind == "ore" then 1 elseif item.kind == "plate" then 3 elseif item.kind == "gear" then 8 else 1
+            if channel ~= "item" then item.progress = 0.96 return true end
+            local points = if item.kind == "coal" then 2 elseif item.kind == "ore" then 2 elseif item.kind == "plate" then 4 elseif item.kind == "gear" then 10 else 1
             rp += points * (destination.level or 1)
+            destination.produced = (destination.produced or 0) + 1
+            removeItem(item)
+            return false
+        elseif machine == "fluid_tank" then
+            if channel ~= "fluid" then item.progress = 0.96 return true end
+            destination.fluidAmount = math.min(destinationDefinition.fluidCapacity or 200, (destination.fluidAmount or 0) + 1)
             destination.produced = (destination.produced or 0) + 1
             removeItem(item)
             return false
@@ -721,34 +878,45 @@ local function allocatePower(dt)
     powerSummary = { generationW = 0, demandW = 0, servedW = 0, storedJ = 0, lossW = 0, networks = 0 }
     if dt <= 0 then return end
 
-    local byId, links, edgeLinks = {}, {}, {}
+    local byId, links, outgoing, outgoingWires, edgeLinks = {}, {}, {}, {}, {}
     for _, b in ipairs(buildings) do
         byId[b.id] = b
         links[b.id] = {}
+        outgoing[b.id] = {}
+        outgoingWires[b.id] = {}
         edgeLinks[b.id] = {}
-        b.powerRatio = 1
         local p = def(b.type).power or {}
-        if p.storageJ then
-            b.energyJ = clamp(tonumber(b.energyJ) or 0, 0, p.storageJ)
-        end
+        b.powerRatio = (p.demandW or 0) > 0 and 0 or 1
+        b.powerReceivedW = 0
+        if p.storageJ then b.energyJ = clamp(tonumber(b.energyJ) or 0, 0, p.storageJ) end
+        b.powerOutputW = powerOutputFor(b, dt)
     end
 
+    -- The graph is weakly connected for display/grouping, but power only follows
+    -- the explicit from -> to direction. Wire color is visual and pole-supported.
     for _, wire in ipairs(wires) do
-        if byId[wire.a] and byId[wire.b] then
-            links[wire.a][#links[wire.a] + 1] = wire.b
-            links[wire.b][#links[wire.b] + 1] = wire.a
-            edgeLinks[wire.a][#edgeLinks[wire.a] + 1] = wire
-            edgeLinks[wire.b][#edgeLinks[wire.b] + 1] = wire
+        local fromId, toId = wire.from or wire.a, wire.to or wire.b
+        if byId[fromId] and byId[toId] and fromId ~= toId then
+            wire.from, wire.to = fromId, toId
+            wire.maxW = tonumber(wire.maxW) or 1800
+            wire.efficiency = clamp(tonumber(wire.efficiency) or 0.985, 0.5, 1)
+            wire.color = clamp(tonumber(wire.color) or 1, 1, 2)
+            wire.lastW = 0
+            links[fromId][#links[fromId] + 1] = toId
+            links[toId][#links[toId] + 1] = fromId
+            outgoing[fromId][#outgoing[fromId] + 1] = toId
+            outgoingWires[fromId][#outgoingWires[fromId] + 1] = wire
+            edgeLinks[fromId][#edgeLinks[fromId] + 1] = wire
+            edgeLinks[toId][#edgeLinks[toId] + 1] = wire
         end
     end
 
-    local visited, assignedWires = {}, {}
+    local visited = {}
     for _, root in ipairs(buildings) do
         if not visited[root.id] then
-            local group, groupWires = {}, {}
+            local group = {}
             local queue, head = { root.id }, 1
             visited[root.id] = true
-
             while head <= #queue do
                 local id = queue[head]
                 head += 1
@@ -761,52 +929,69 @@ local function allocatePower(dt)
                 end
             end
 
-            local generatorW, demandW, storageJ = 0, 0, 0
-            local batteryDischargeW, batteryChargeW = 0, 0
-            local cableCapacityW, efficiencyTotal, cableCount = 0, 0, 0
-            local consumers, batteries = {}, {}
-            local groupGeneratorW = {}
-
+            -- Begin at live generators and charged batteries, then follow only
+            -- outgoing wires. A pole can relay power, but never sends it upstream.
+            local reachable, forwardQueue, forwardHead = {}, {}, 1
             for _, member in ipairs(group) do
-                for _, wire in ipairs(edgeLinks[member.id]) do
-                    if not assignedWires[wire] then
-                        assignedWires[wire] = true
-                        groupWires[#groupWires + 1] = wire
-                        wire.lastW = 0
-                        wire.maxW = tonumber(wire.maxW) or 1800
-                        wire.efficiency = clamp(tonumber(wire.efficiency) or 0.985, 0.5, 1)
-                        cableCapacityW += wire.maxW
-                        efficiencyTotal += wire.efficiency
-                        cableCount += 1
+                local p = def(member.type).power or {}
+                if (member.powerOutputW or 0) > 0 or (p.storageJ and (member.energyJ or 0) > 0) then
+                    reachable[member.id] = true
+                    forwardQueue[#forwardQueue + 1] = member.id
+                end
+            end
+            while forwardHead <= #forwardQueue do
+                local id = forwardQueue[forwardHead]
+                forwardHead += 1
+                for _, nextId in ipairs(outgoing[id] or {}) do
+                    if not reachable[nextId] then
+                        reachable[nextId] = true
+                        forwardQueue[#forwardQueue + 1] = nextId
                     end
                 end
             end
 
-            for _, b in ipairs(group) do
-                local p = def(b.type).power or {}
-                local output = powerOutputFor(b, dt)
+            local groupWires, activeWireSet = {}, {}
+            local cableCapacityW, efficiencyTotal, cableCount = 0, 0, 0
+            for _, member in ipairs(group) do
+                if reachable[member.id] then
+                    for _, wire in ipairs(outgoingWires[member.id] or {}) do
+                        if reachable[wire.to] and not activeWireSet[wire] then
+                            activeWireSet[wire] = true
+                            groupWires[#groupWires + 1] = wire
+                            cableCapacityW += wire.maxW
+                            efficiencyTotal += wire.efficiency
+                            cableCount += 1
+                        end
+                    end
+                end
+            end
+
+            local generatorW, demandW, storageJ = 0, 0, 0
+            local batteryDischargeW, batteryChargeW = 0, 0
+            local consumers, batteries, groupGeneratorW = {}, {}, {}
+            for _, member in ipairs(group) do
+                local p = def(member.type).power or {}
+                local output = if reachable[member.id] then (member.powerOutputW or 0) else 0
                 if output > 0 then
                     generatorW += output
-                    groupGeneratorW[#groupGeneratorW + 1] = { building = b, outputW = output }
+                    groupGeneratorW[#groupGeneratorW + 1] = { building = member, outputW = output }
                 end
                 local demand = p.demandW or 0
                 if demand > 0 then
                     demandW += demand
                     consumers[#consumers + 1] = {
-                        building = b,
-                        demandW = demand,
-                        priority = p.priority or 1,
+                        building = member, demandW = demand,
+                        priority = p.priority or 1, reachable = reachable[member.id] == true,
                     }
                 end
-                if p.storageJ then
-                    storageJ += b.energyJ or 0
+                if p.storageJ and reachable[member.id] then
+                    storageJ += member.energyJ or 0
                     local batteryEfficiency = math.sqrt(clamp(p.roundTripEfficiency or 1, 0.01, 1))
-                    batteryDischargeW += math.min(p.maxDischargeW or 0, (b.energyJ or 0) * batteryEfficiency / dt)
+                    batteryDischargeW += math.min(p.maxDischargeW or 0, (member.energyJ or 0) * batteryEfficiency / dt)
                     batteryChargeW += p.maxChargeW or 0
-                    batteries[#batteries + 1] = b
+                    batteries[#batteries + 1] = member
                 end
             end
-
             table.sort(consumers, function(a, b)
                 if a.priority == b.priority then return a.building.id < b.building.id end
                 return a.priority > b.priority
@@ -815,12 +1000,9 @@ local function allocatePower(dt)
             local efficiency = if cableCount > 0 then efficiencyTotal / cableCount else 1
             local transmissionCapacity = if cableCount > 0 then cableCapacityW else math.huge
             local possibleDeliveryW = math.min(transmissionCapacity * efficiency, (generatorW + batteryDischargeW) * efficiency)
-            local remainingW = possibleDeliveryW
-            local servedW = 0
-            local outages = 0
-
+            local remainingW, servedW, outages = possibleDeliveryW, 0, 0
             for _, consumer in ipairs(consumers) do
-                local suppliedW = math.min(consumer.demandW, remainingW)
+                local suppliedW = if consumer.reachable then math.min(consumer.demandW, remainingW) else 0
                 consumer.building.powerRatio = clamp(suppliedW / consumer.demandW, 0, 1)
                 consumer.building.powerReceivedW = suppliedW
                 remainingW = math.max(0, remainingW - suppliedW)
@@ -831,36 +1013,30 @@ local function allocatePower(dt)
             local sourceRequiredW = if servedW > 0 then servedW / efficiency else 0
             local generatorUsedW = math.min(generatorW, sourceRequiredW)
             local batteryUsedW = math.max(0, sourceRequiredW - generatorW)
-
-            -- Drain batteries only for the portion of demand not met by live generation.
             local batteryNeedJ = batteryUsedW * dt
-            for _, b in ipairs(batteries) do
+            for _, member in ipairs(batteries) do
                 if batteryNeedJ <= 0 then break end
-                local p = def(b.type).power or {}
+                local p = def(member.type).power or {}
                 local batteryEfficiency = math.sqrt(clamp(p.roundTripEfficiency or 1, 0.01, 1))
-                local maxOutputJ = math.min((p.maxDischargeW or 0) * dt, (b.energyJ or 0) * batteryEfficiency)
+                local maxOutputJ = math.min((p.maxDischargeW or 0) * dt, (member.energyJ or 0) * batteryEfficiency)
                 local outputJ = math.min(maxOutputJ, batteryNeedJ)
-                local storedDrawJ = outputJ / batteryEfficiency
-                b.energyJ = math.max(0, (b.energyJ or 0) - storedDrawJ)
+                member.energyJ = math.max(0, (member.energyJ or 0) - outputJ / batteryEfficiency)
                 batteryNeedJ -= outputJ
             end
 
-            -- Charge storage from generation that was not needed by consumers.
             local surplusW = math.max(0, generatorW - generatorUsedW)
             local cableRoomW = if cableCount > 0 then math.max(0, transmissionCapacity - sourceRequiredW) else math.huge
             local chargeBudgetW = math.min(surplusW, batteryChargeW, cableRoomW)
             local initialChargeBudgetW = chargeBudgetW
-            local chargedJ = 0
-            for _, b in ipairs(batteries) do
+            for _, member in ipairs(batteries) do
                 if chargeBudgetW <= 0 then break end
-                local p = def(b.type).power or {}
+                local p = def(member.type).power or {}
                 local capacityJ = p.storageJ or 0
-                local freeJ = math.max(0, capacityJ - (b.energyJ or 0))
+                local freeJ = math.max(0, capacityJ - (member.energyJ or 0))
                 local batteryEfficiency = math.sqrt(clamp(p.roundTripEfficiency or 1, 0.01, 1))
                 local chargeW = math.min(p.maxChargeW or 0, chargeBudgetW, freeJ / (dt * efficiency * batteryEfficiency))
                 local addedJ = chargeW * dt * efficiency * batteryEfficiency
-                b.energyJ = math.min(capacityJ, (b.energyJ or 0) + addedJ)
-                chargedJ += addedJ
+                member.energyJ = math.min(capacityJ, (member.energyJ or 0) + addedJ)
                 chargeBudgetW -= chargeW
             end
 
@@ -868,28 +1044,17 @@ local function allocatePower(dt)
             local totalLineFlowW = sourceRequiredW + chargeFlowW
             local lossW = totalLineFlowW * (1 - efficiency)
             local wireLoadW = if cableCount > 0 then totalLineFlowW / cableCount else 0
-            for _, wire in ipairs(groupWires) do
-                wire.lastW = wireLoadW
-            end
+            for _, wire in ipairs(groupWires) do wire.lastW = wireLoadW end
 
             local network = {
-                buildings = #group,
-                generators = #groupGeneratorW,
-                consumers = #consumers,
-                cables = cableCount,
-                generationW = generatorW,
-                demandW = demandW,
-                servedW = servedW,
-                storageJ = 0,
-                lossW = lossW,
-                capacityW = transmissionCapacity,
-                efficiency = efficiency,
-                outageCount = outages,
-                solarFactor = solarFactor(),
+                buildings = #group, generators = #groupGeneratorW, consumers = #consumers,
+                cables = cableCount, generationW = generatorW, demandW = demandW, servedW = servedW,
+                storageJ = 0, lossW = lossW, capacityW = transmissionCapacity, efficiency = efficiency,
+                outageCount = outages, solarFactor = solarFactor(),
             }
-            for _, b in ipairs(group) do
-                local p = def(b.type).power or {}
-                if p.storageJ then network.storageJ += b.energyJ or 0 end
+            for _, member in ipairs(group) do
+                local p = def(member.type).power or {}
+                if p.storageJ then network.storageJ += member.energyJ or 0 end
             end
             powerNetworks[#powerNetworks + 1] = network
             powerSummary.generationW += generatorW
@@ -918,10 +1083,11 @@ local function updateFactory(dt)
             building.timer = (building.timer or 0) + poweredDt
             local interval = (definition.interval or 2.7) / (1 + ((building.level or 1) - 1) * 0.2)
             if building.timer >= interval and powerRatio > 0 then
-                local port = connectedOutputPort(building, definition.product)
+                local productChannel = definition.productChannel or "item"
+                local port = connectedOutputPort(building, definition.product, nil, nil, false, productChannel)
                 if port then
                     building.timer -= interval
-                    spawnAtOutput(building, definition.product, port)
+                    spawnAtOutput(building, definition.product, port, productChannel)
                 else
                     building.timer = math.min(building.timer, interval)
                 end
@@ -1281,17 +1447,16 @@ end
 
 local function drawPortMarkers(building)
     for _, sourcePort in ipairs(def(building.type).ports or {}) do
-        if (sourcePort.channel or "item") == "item" then
-            local port = orientedPort(building, sourcePort)
-            local dx, dy = directionDelta(port.side)
-            local cx = (port.gx + 0.5) * TILE
-            local cy = (port.gy + 0.5) * TILE
-            local edgeX = cx + dx * (TILE * 0.42)
-            local edgeY = cy + dy * (TILE * 0.42)
-            local color = if port.role == "input" then 0x65d8caff else 0xffb36aff
-            gfx.circle(edgeX, edgeY, 2.3, 0x13231dd0)
-            gfx.circle(edgeX, edgeY, 1.45, color)
-        end
+        local port = orientedPort(building, sourcePort)
+        local dx, dy = directionDelta(port.side)
+        local cx = (port.gx + 0.5) * TILE
+        local cy = (port.gy + 0.5) * TILE
+        local edgeX = cx + dx * (TILE * 0.42)
+        local edgeY = cy + dy * (TILE * 0.42)
+        local color = if port.channel == "fluid" then 0x72cdeaff
+            elseif port.role == "input" then 0x65d8caff else 0xffb36aff
+        gfx.circle(edgeX, edgeY, 2.3, 0x13231dd0)
+        gfx.circle(edgeX, edgeY, 1.45, color)
     end
 end
 
@@ -1299,19 +1464,29 @@ local function drawWireNetwork()
     local byId = {}
     for _, building in ipairs(buildings) do byId[building.id] = building end
     for _, wire in ipairs(wires) do
-        local a, b = byId[wire.a], byId[wire.b]
-        if a and b then
-            local ax, ay = buildingCenter(a)
-            local bx, by = buildingCenter(b)
+        local source = byId[wire.from or wire.a]
+        local target = byId[wire.to or wire.b]
+        if source and target then
+            local ax, ay = buildingCenter(source)
+            local bx, by = buildingCenter(target)
             local utilization = (wire.lastW or 0) / math.max(1, wire.maxW or 1800)
-            local cableColor = if utilization >= 0.90 then 0xff8a68ff elseif utilization >= 0.65 then 0xf0cb70ff else 0x7fd9b8ff
+            local baseColor = if (wire.color or 1) == 2 then 0x77b9f0ff else 0xe8b16aff
+            local cableColor = if utilization >= 0.90 then 0xff816dff
+                elseif utilization >= 0.65 then 0xf4d17dff else baseColor
             gfx.line(ax + 1, ay + 3, bx + 1, by + 3, 3, 0x0a14106a)
             gfx.line(ax, ay, bx, by, 3, 0x17231fff)
             gfx.line(ax, ay, bx, by, 1.6, cableColor)
-            for _, p in ipairs({ { ax, ay }, { bx, by } }) do
-                gfx.circle(p[1], p[2], 4.2, 0x17231fff)
-                gfx.circle(p[1], p[2], 2.8, cableColor)
-                gfx.circle(p[1] - 0.8, p[2] - 0.8, 0.9, 0xffffffaa)
+            local dx, dy = bx - ax, by - ay
+            local length = math.max(1, math.sqrt(dx * dx + dy * dy))
+            local ux, uy = dx / length, dy / length
+            local px, py = -uy, ux
+            local mx, my = ax + ux * length * 0.68, ay + uy * length * 0.68
+            gfx.line(mx, my, mx - ux * 8 + px * 4, my - uy * 8 + py * 4, 2, cableColor)
+            gfx.line(mx, my, mx - ux * 8 - px * 4, my - uy * 8 - py * 4, 2, cableColor)
+            for _, point in ipairs({ { ax, ay }, { bx, by } }) do
+                gfx.circle(point[1], point[2], 4.2, 0x17231fff)
+                gfx.circle(point[1], point[2], 2.8, cableColor)
+                gfx.circle(point[1] - 0.8, point[2] - 0.8, 0.9, 0xffffffaa)
             end
         end
     end
@@ -1349,6 +1524,54 @@ local function drawBuilding(b)
         end
     end
 
+    -- Pipes are drawn as connected elbows/crosses, based on their live neighbors.
+    if machine == "pipe" then
+        local channel = d.channel or "item"
+        local pipeColor = if channel == "fluid" then 0x69c0d8ff else 0xb48a63ff
+        local cx, cy = x + TILE * 0.5, y + TILE * 0.5
+        for side = 0, 3 do
+            local dx, dy = directionDelta(side)
+            local nx, ny = b.gx + dx, b.gy + dy
+            local neighbor = atTile(nx, ny)
+            local connected = false
+            if neighbor then
+                connected = (portAt(b, b.gx, b.gy, "output", side, nil, channel)
+                    and portAt(neighbor, nx, ny, "input", (side + 2) % 4, nil, channel))
+                    or (portAt(b, b.gx, b.gy, "input", side, nil, channel)
+                    and portAt(neighbor, nx, ny, "output", (side + 2) % 4, nil, channel))
+            end
+            if connected then
+                gfx.line(cx, cy, cx + dx * 8, cy + dy * 8, 6, 0x242b2aff)
+                gfx.line(cx, cy, cx + dx * 8, cy + dy * 8, 3.5, pipeColor)
+            end
+        end
+        gfx.circle(cx, cy, 4.2, 0x242b2aff)
+        gfx.circle(cx, cy, 2.6, pipeColor)
+    elseif machine == "light" then
+        gfx.circle(x + TILE * 0.5, y + TILE * 0.5, 4.5, 0x2b302cff)
+        gfx.circle(x + TILE * 0.5, y + TILE * 0.5, 2.5, d.lightColor or 0xffd18aff)
+        gfx.line(x + TILE * 0.5, y + 3, x + TILE * 0.5, y + TILE - 3, 2, 0xc5b88cff)
+    elseif machine == "pole" then
+        gfx.rect(x + 7, y + 4, 2, 11, 0x5b4935ff)
+        gfx.line(x + 3, y + 6, x + 13, y + 6, 2, 0xd9bd86ff)
+        gfx.circle(x + 8, y + 6, 2.0, 0xe7c77bff)
+    elseif machine == "producer" and b.type == "coal_extractor" and detailed then
+        gfx.rrect(x + 8, y + 10, pixelW - 16, pixelH - 18, 4, 0x51473dff)
+        gfx.rect(x + 12, y + 13, pixelW - 24, 4, 0xc18a56ff)
+        gfx.circle(x + pixelW * 0.5, y + pixelH * 0.56, 6, 0x302d2aff)
+        gfx.circle(x + pixelW * 0.5, y + pixelH * 0.56, 3.5, 0x8e8170ff)
+    elseif machine == "seller" and detailed then
+        gfx.rrect(x + 8, y + 13, pixelW - 16, pixelH - 22, 4, 0x273b36ff)
+        gfx.rrect(x + 11, y + 9, pixelW - 22, 13, 3, 0xd4ddd0ff)
+        gfx.rect(x + 14, y + 12, 7, 6, 0x79a6a4ff)
+        gfx.circle(x + 14, y + pixelH - 7, 3.2, 0x202b2aff)
+        gfx.circle(x + pixelW - 14, y + pixelH - 7, 3.2, 0x202b2aff)
+    elseif machine == "lab" and detailed then
+        gfx.circle(x + pixelW * 0.5, y + pixelH * 0.46, 7, 0x373c64ff)
+        gfx.circle(x + pixelW * 0.5, y + pixelH * 0.46, 4, 0xa9a6eeff)
+        gfx.ring(x + pixelW * 0.5, y + pixelH * 0.46, 9, 1.2, 0xc8c5ffff)
+    end
+
     -- live details drawn over the sprite
     if machine == "belt" and detailed and ratio > 0 then
         -- moving slats: they scroll along the belt direction at the real item speed
@@ -1376,11 +1599,22 @@ local function drawBuilding(b)
             gfx.rect(x + g.x, y + g.y, g.w * charge, 2, 0xffffff55)
         end
     elseif machine == "generator" and detailed then
-        for i = 0, 2 do
-            local ph = (clock * 0.32 + i / 3) % 1
-            local sx = x + pixelW * 0.5 + math.sin(clock * 0.9 + i * 2.1) * 3 * ph
-            local sy = y + pixelH * 0.4 - ph * pixelH * 0.8
-            gfx.circle(sx, sy, 2.5 + ph * 5.5, withAlpha(0xf4f7f2ff, (1 - ph) * 0.34))
+        if power.wind then
+            local hubX, hubY = x + pixelW * 0.5, y + pixelH * 0.34
+            gfx.line(hubX, hubY + 2, hubX - 2, y + pixelH - 3, 2.4, 0x777f78ff)
+            local angle = clock * (0.9 + powerOutputFor(b, 0) / 900)
+            for blade = 0, 2 do
+                local a = angle + blade * math.pi * 2 / 3
+                gfx.line(hubX, hubY, hubX + math.cos(a) * 9, hubY + math.sin(a) * 9, 2.2, 0xd8dfd8ff)
+            end
+            gfx.circle(hubX, hubY, 2.6, 0x4d5d5aff)
+        else
+            for i = 0, 2 do
+                local ph = (clock * 0.32 + i / 3) % 1
+                local sx = x + pixelW * 0.5 + math.sin(clock * 0.9 + i * 2.1) * 3 * ph
+                local sy = y + pixelH * 0.4 - ph * pixelH * 0.8
+                gfx.circle(sx, sy, 2.5 + ph * 5.5, withAlpha(0xf4f7f2ff, (1 - ph) * 0.34))
+            end
         end
     elseif machine == "recipe" and (b.timer or 0) > 0 and ratio > 0.1 and detailed
         and (b.type == "smelter" or b.type == "foundry") then
@@ -1432,6 +1666,9 @@ local function drawItemShape(kind, x, y)
         gfx.circle(x, y, 3.6, 0x2e2a28ff)
         gfx.circle(x - 0.6, y - 0.6, 2.6, 0x77706cff)
         gfx.circle(x - 1.2, y - 1.2, 0.9, 0xb0a8a2aa)
+    elseif kind == "water" then
+        gfx.circle(x, y, 3.8, 0x2c6c9aff)
+        gfx.circle(x - 0.7, y - 1.0, 1.4, 0xbceeffff)
     else
         gfx.circle(x, y, 3.6, 0x6d4d1aff)
         gfx.circle(x, y, 2.6, 0xe2bd55ff)
@@ -1440,10 +1677,14 @@ end
 
 local function drawItems()
     for _, item in ipairs(items) do
-        local dx, dy = directionVector(item.dir)
-        local x = (item.gx + 0.5 + dx * item.progress) * TILE
-        local y = (item.gy + 0.5 + dy * item.progress) * TILE
-        drawItemShape(item.kind, x, y)
+        local carrier = atTile(item.gx, item.gy)
+        local hiddenInPipe = carrier and def(carrier.type).machine == "pipe"
+        if not hiddenInPipe then
+            local dx, dy = directionVector(item.dir)
+            local x = (item.gx + 0.5 + dx * item.progress) * TILE
+            local y = (item.gy + 0.5 + dy * item.progress) * TILE
+            drawItemShape(item.kind, x, y)
+        end
     end
 end
 
@@ -1457,6 +1698,42 @@ local function confirmPlacement()
     if not (pendingPlace and selectedBuild) then return end
     local gx, gy = pendingOrigin(pendingPlace.tx, pendingPlace.ty)
     if placeBuilding(selectedBuild, gx, gy) then pendingPlace = nil end
+end
+
+local function isPipeBuildSelected()
+    return currentTool == "build" and selectedBuild ~= nil and def(selectedBuild).machine == "pipe"
+end
+
+local function autoPlacePipeTile(gx, gy)
+    local occupant = atTile(gx, gy)
+    if occupant then return occupant.type == selectedBuild end
+    if countInventory(selectedBuild) <= 0 then return false end
+    local valid = canPlaceBuilding(selectedBuild, gx, gy, 0)
+    if not valid then return false end
+    inventory[selectedBuild] -= 1
+    addBuilding(selectedBuild, gx, gy, 0, 1)
+    return true
+end
+
+local function autoPlacePipeLine(x0, y0, x1, y1)
+    local x, y = x0, y0
+    local sx = if x < x1 then 1 else -1
+    while x ~= x1 do
+        x += sx
+        if not autoPlacePipeTile(x, y) then
+            say(countInventory(selectedBuild) <= 0 and "Pipe inventory empty. Buy more in SHOP." or "Pipe run stopped at an occupied tile.", "error")
+            return false
+        end
+    end
+    local sy = if y < y1 then 1 else -1
+    while y ~= y1 do
+        y += sy
+        if not autoPlacePipeTile(x, y) then
+            say(countInventory(selectedBuild) <= 0 and "Pipe inventory empty. Buy more in SHOP." or "Pipe run stopped at an occupied tile.", "error")
+            return false
+        end
+    end
+    return true
 end
 
 local function drawPlacementGhost()
@@ -1487,8 +1764,42 @@ local function drawPlacementGhost()
     gfx.line(x0, y1, x1, y1, lw, edge)
     gfx.line(x0, y0, x0, y1, lw, edge)
     gfx.line(x1, y0, x1, y1, lw, edge)
-    if camera.zoom > 0.45 then
+    if camera.zoom > 0.45 and def(selectedBuild).machine ~= "pipe" then
         drawPortMarkers({ type = selectedBuild, gx = gx, gy = gy, dir = buildRotation })
+    end
+end
+
+local function drawPipeDragPreview()
+    if not (gesture and gesture.dragStarted and gesture.dragPipe and isPipeBuildSelected()) then return end
+    local sx, sy = tileAtScreen(gesture.x, gesture.y)
+    local ex, ey = tileAtScreen(gesture.lastX, gesture.lastY)
+    local startX, startY = (sx + 0.5) * TILE, (sy + 0.5) * TILE
+    local cornerX, endX, endY = (ex + 0.5) * TILE, (ex + 0.5) * TILE, (ey + 0.5) * TILE
+    local color = if def(selectedBuild).channel == "fluid" then 0x69c0d8ff else 0xb48a63ff
+    local previewColor = withAlpha(color, 0.52)
+    gfx.line(startX, startY, cornerX, startY, 8, 0x17231f88)
+    gfx.line(cornerX, startY, endX, endY, 8, 0x17231f88)
+    gfx.line(startX, startY, cornerX, startY, 4, previewColor)
+    gfx.line(cornerX, startY, endX, endY, 4, previewColor)
+    gfx.circle(startX, startY, 5, previewColor)
+    gfx.circle(endX, endY, 5, previewColor)
+end
+
+local function drawBuildingLights(night)
+    for _, building in ipairs(buildings) do
+        local definition = def(building.type)
+        if definition.machine == "light" then
+            local wx, wy = buildingCenter(building)
+            local sx = (wx - camera.x) * camera.zoom + W * 0.5
+            local sy = (wy - camera.y) * camera.zoom + H * 0.5
+            local radius = math.max(8, (definition.lightRadius or 5) * TILE * camera.zoom)
+            if sx + radius > 0 and sy + radius > 0 and sx - radius < W and sy - radius < H then
+                local color = definition.lightColor or 0xffd18aff
+                gfx.circle(sx, sy, radius, withAlpha(color, night * 0.10))
+                gfx.circle(sx, sy, radius * 0.62, withAlpha(color, night * 0.18))
+                gfx.circle(sx, sy, radius * 0.28, withAlpha(color, night * 0.28))
+            end
+        end
     end
 end
 
@@ -1502,19 +1813,33 @@ local function drawGameWorld()
     drawWireNetwork()
     drawItems()
     drawPlacementGhost()
+    drawPipeDragPreview()
     if wireStart then
         for _, b in ipairs(buildings) do
             if b.id == wireStart then
                 local wx, wy = buildingCenter(b)
-                gfx.ring(wx, wy, 11 + math.sin(clock * 6) * 1.5, 2, 0xffe18acc)
+                local reach = (def(b.type).power or {}).wireReach or 6
+                gfx.ring(wx, wy, reach * TILE, 1.2, 0xffd08a55)
+                gfx.ring(wx, wy, 11 + math.sin(clock * 6) * 1.5, 2, 0xffe18aff)
             end
         end
     end
     drawCloudShadows(left, top, camera.x + halfW, camera.y + halfH)
     gfx.camera_reset()
-    -- night: a cool tint over the whole view that deepens as the sun sets
+    -- Night is intentionally darker. The camera flashlight and cosmetic lamps
+    -- add local light after the world has been darkened.
     local night = clamp(1 - solarFactor() * 1.25, 0, 1)
-    if night > 0.02 then gfx.rect(0, 0, W, H, withAlpha(0x0b1730ff, night * 0.36)) end
+    if night > 0.02 then
+        gfx.rect(0, 0, W, H, withAlpha(0x020817ff, night * 0.78))
+        if flashlightEnabled then
+            local cx, cy = W * 0.5, H * 0.5
+            gfx.circle(cx, cy, 218, withAlpha(0x8da9c4ff, night * 0.12))
+            gfx.circle(cx, cy, 154, withAlpha(0xa9c4d6ff, night * 0.19))
+            gfx.circle(cx, cy, 94, withAlpha(0xd1dfdcff, night * 0.27))
+            gfx.circle(cx, cy, 42, withAlpha(0xf3f1ddff, night * 0.34))
+        end
+        drawBuildingLights(night)
+    end
 end
 
 -- ============================================================================
@@ -1625,7 +1950,7 @@ local function drawBottomTools()
                 if actionName == "build" then
                     buildInventoryPage = 1
                     for _, d in ipairs(BUILDINGS) do
-                        if isUnlocked(d) and countInventory(d.id) > 0 then selectedBuild = d.id break end
+                        if not d.hidden and isUnlocked(d) and countInventory(d.id) > 0 then selectedBuild = d.id break end
                     end
                 end
             end
@@ -1646,7 +1971,7 @@ local function drawToolDrawer(hintTop)
     if currentTool ~= "build" then return end
     local owned = {}
     for _, definition in ipairs(BUILDINGS) do
-        if isUnlocked(definition) and countInventory(definition.id) > 0 then
+        if not definition.hidden and isUnlocked(definition) and countInventory(definition.id) > 0 then
             owned[#owned + 1] = definition
         end
     end
@@ -1744,7 +2069,8 @@ local function drawInspector(zoomTop)
     local x, y = UI.w - w - 8, HUD_H + 8
     local avail = zoomTop - 8 - y
     local isRecipe = definition.machine == "recipe"
-    local fixedH = 76 + 15 + 4 + (isRecipe and 28 or 0) + 18 + 8 + 62 -- header, ports title, recipe, power line, buttons
+    local isPipe, isTank = definition.machine == "pipe", definition.machine == "fluid_tank"
+    local fixedH = 76 + 15 + 4 + (isRecipe and 28 or 0) + ((isPipe or isTank) and 16 or 0) + 18 + 8 + 62 -- header, ports, contents, power, buttons
     local totalPorts = #(definition.ports or {})
     local shownPorts = math.min(totalPorts, clamp(math.floor((avail - fixedH - 13) / 13), 0, 6))
     local h = math.min(avail, fixedH + shownPorts * 13 + (totalPorts > shownPorts and 13 or 0))
@@ -1771,6 +2097,24 @@ local function drawInspector(zoomTop)
         drawText("+ " .. (totalPorts - shownPorts) .. " more ports", ix + 11, cursor, 9, PAL.muted)
         cursor += 13
     end
+    if isPipe then
+        local channel = definition.channel or "item"
+        local contents = {}
+        for _, packet in ipairs(items) do
+            if packet.gx == b.gx and packet.gy == b.gy and (packet.channel or "item") == channel then
+                contents[packet.kind] = (contents[packet.kind] or 0) + 1
+            end
+        end
+        local parts = {}
+        for kind, amount in pairs(contents) do parts[#parts + 1] = itemName(kind) .. " x" .. amount end
+        table.sort(parts)
+        drawFit("Flow inside: " .. (#parts > 0 and table.concat(parts, ", ") or "empty"), ix, cursor, iw, 10,
+            channel == "fluid" and 0x85d8eaff or 0xd3ad82ff, 9)
+        cursor += 16
+    elseif isTank then
+        drawFit("Stored fluid: " .. math.floor(b.fluidAmount or 0) .. " / " .. (definition.fluidCapacity or 200), ix, cursor, iw, 10, 0x85d8eaff, 9)
+        cursor += 16
+    end
     cursor += 4
     if isRecipe then
         local parts = {}
@@ -1782,7 +2126,9 @@ local function drawInspector(zoomTop)
         cursor += 28
     end
     local power = definition.power or {}
-    if power.generateW then
+    if power.wireReach then
+        drawFit("Wire reach " .. power.wireReach .. " tiles   " .. (power.wireColors or 1) .. " wire colors", ix, cursor, iw, 11, 0xe9c789ff, 9)
+    elseif power.generateW then
         drawFit("Generating " .. formatPower(powerOutputFor(b, 0)), ix, cursor, iw, 11, 0xf4d17dff, 9)
     elseif power.storageJ then
         drawFit(string.format("Stored %.2f / %.2f MJ", (b.energyJ or 0) / 1000000, power.storageJ / 1000000), ix, cursor, iw, 11, PAL.cyan, 9)
@@ -1801,9 +2147,9 @@ end
 local function drawToastAndHints(zoomTop)
     local hint
     if currentTool == "build" and not pendingPlace and selectedBuild and countInventory(selectedBuild) > 0 and not quickPlace then
-        hint = "Tap the map to preview " .. def(selectedBuild).name
+        hint = (def(selectedBuild).machine == "pipe" and "Tap to preview, or drag to lay connected pipes" or "Tap the map to preview " .. def(selectedBuild).name)
     elseif currentTool == "wire" then
-        hint = wireStart and "WIRE: tap the second building" or "WIRE: tap a building to start"
+        hint = wireStart and "WIRE: choose a destination (one-way)" or "WIRE: tap a generator or pole to start"
     elseif currentTool == "edit" and moveBuildingId then
         hint = "MOVE: tap the new top-left tile"
     elseif currentTool == "delete" then
@@ -1850,6 +2196,21 @@ local function drawPlaceBar()
     button(x + 12 + (bw + gap) * 2, y + 36, bw, 22, "CANCEL", function() pendingPlace = nil end, 0x80504aff, false, 10)
 end
 
+local function drawWorldControls()
+    local x = UI.w - 320
+    local y = UI.h - BAR_H - 8 - 28
+    button(x, y, 142, 24, flashlightEnabled and "FLASHLIGHT  ON" or "FLASHLIGHT  OFF", function()
+        flashlightEnabled = not flashlightEnabled
+        say(flashlightEnabled and "Camera flashlight enabled." or "Camera flashlight disabled.")
+    end, flashlightEnabled and 0x567c63ff or 0x39453fff, false, 9)
+    if currentTool == "wire" then
+        button(x, y - 28, 142, 24, wireColorIndex == 1 and "WIRE COLOR  AMBER" or "WIRE COLOR  BLUE", function()
+            wireColorIndex = wireColorIndex == 1 and 2 or 1
+            say("Wire color: " .. (wireColorIndex == 1 and "amber" or "blue"))
+        end, wireColorIndex == 1 and 0x8b6744ff or 0x426d91ff, false, 9)
+    end
+end
+
 local function drawGame()
     gfx.clear(0x13231dff)
     drawGameWorld()
@@ -1857,6 +2218,7 @@ local function drawGame()
     local hintTop = UI.h - BAR_H - 8 - 30
     local zoomTop = UI.h - BAR_H - 8 - 28
     drawTopHud()
+    drawWorldControls()
     drawToolDrawer(hintTop)
     drawInspector(zoomTop)
     drawZoomControls()
@@ -1884,13 +2246,12 @@ local function drawBackdrop()
 end
 
 local DIORAMA = {
-    { "extractor", 0, 2 }, { "conveyor", 2, 2 }, { "conveyor", 3, 2 }, { "smelter", 4, 2 },
-    { "conveyor", 6, 2 }, { "conveyor", 7, 2 }, { "assembler", 8, 2 }, { "conveyor", 11, 2 },
-    { "seller", 12, 2 }, { "geothermal_plant", 3, -1 }, { "lab", 9, 0 }, { "solar_array", 4, 4 },
-    { "battery_bank", 9, 4 },
-}
-local DIORAMA_ITEMS = {
-    { 2, 4, "ore" }, { 6, 8, "plate" }, { 11, 12, "gear" },
+    { "coal_extractor", 0, 2 },
+    { "item_pipe", 2, 2 }, { "item_pipe", 3, 2 }, { "van_depot", 4, 2 },
+    { "research_center", 8, 2 },
+    { "wind_turbine", 3, -1 }, { "electric_pole", 1, 0 }, { "electric_pole", 7, 0 },
+    { "lamp_post", 10, 0 }, { "floodlight", 12, 0 },
+    { "fluid_pipe", 10, 4 }, { "fluid_pipe", 11, 4 }, { "water_tank", 12, 3 },
 }
 
 local function drawDiorama()
@@ -1901,51 +2262,67 @@ local function drawDiorama()
     local cx, cy = sceneCX - shift, sceneCY
     gfx.camera(cx, cy, zoom)
     drawTerrain(cx, cy, zoom)
-    local function size(id) local sz = def(id).size or { w = 1, h = 1 } return sz.w or 1, sz.h or 1 end
-    for _, e in ipairs(DIORAMA) do
-        local w, h = size(e[1])
-        if def(e[1]).machine ~= "belt" then
-            gfx.rrect((ox + e[2]) * TILE + 3, (oy + e[3]) * TILE + 4, w * TILE, h * TILE, 3, 0x07140e55)
+
+    -- Draw the same procedural building art used in the live factory, against
+    -- an isolated tile lookup so this menu scene cannot connect to a saved map.
+    local oldLookup, oldSelection, oldTool = buildingAt, selectedBuilding, currentTool
+    buildingAt = {}
+    selectedBuilding, currentTool = nil, "build"
+    local displayBuildings = {}
+    for index, entry in ipairs(DIORAMA) do
+        local gx, gy = ox + entry[2], oy + entry[3]
+        local width, height = footprintSize(entry[1], 0)
+        local fake = {
+            id = -index, type = entry[1], gx = gx, gy = gy, dir = 0, level = 1,
+            powerRatio = 1, produced = 0, buffers = {}, energyJ = 0, fluidAmount = 0,
+        }
+        displayBuildings[#displayBuildings + 1] = fake
+        for dy = 0, height - 1 do
+            for dx = 0, width - 1 do buildingAt[keyFor(gx + dx, gy + dy)] = fake end
         end
     end
-    local centers = {}
-    for _, e in ipairs(DIORAMA) do
-        local w, h = size(e[1])
-        local x, y = (ox + e[2]) * TILE, (oy + e[3]) * TILE
-        local t = getBuildingTexture(e[1], 0)
-        if t then gfx.sprite(t, x, y, w * TILE, h * TILE, 0xffffffff) end
-        if e[1] == "geothermal_plant" then
-            for i = 0, 2 do
-                local ph = (clock * 0.32 + i / 3) % 1
-                gfx.circle(x + w * TILE * 0.5 + math.sin(clock * 0.9 + i * 2.1) * 3 * ph, y + h * TILE * 0.4 - ph * h * TILE * 0.8,
-                    2.5 + ph * 5.5, withAlpha(0xf4f7f2ff, (1 - ph) * 0.34))
-            end
-        elseif def(e[1]).machine == "belt" then
-            local phase = (clock * def(e[1]).speed * TILE) % 5
-            for k = 0, 3 do
-                local tt = k * 5 + phase
-                if tt > 0.5 and tt < TILE - 0.5 then gfx.line(x + tt, y + 4, x + tt, y + TILE - 4, 1, 0x9fb6b24a) end
-            end
+    for _, fake in ipairs(displayBuildings) do drawBuildingShadow(fake) end
+    for _, fake in ipairs(displayBuildings) do drawBuilding(fake) end
+
+    -- Decorative one-way amber links show the starter power topology.
+    local function centerAt(id)
+        for _, fake in ipairs(displayBuildings) do
+            if fake.type == id then return buildingCenter(fake) end
         end
-        centers[e[1] .. e[2]] = { x + w * TILE * 0.5, y + h * TILE * 0.5 }
+        return nil
     end
-    local grid = centers["geothermal_plant3"]
-    for _, key in ipairs({ "extractor0", "smelter4", "assembler8", "seller12", "lab9", "battery_bank9" }) do
-        local c = centers[key]
-        if c and grid then
-            gfx.line(grid[1], grid[2] + 3, c[1], c[2] + 3, 3, 0x0a14106a)
-            gfx.line(grid[1], grid[2], c[1], c[2], 1.6, 0x7fd9b8ff)
-            gfx.circle(c[1], c[2], 2.2, 0x7fd9b8ff)
+    local turbineX, turbineY = centerAt("wind_turbine")
+    local poleA, poleB
+    for _, fake in ipairs(displayBuildings) do
+        if fake.type == "electric_pole" then
+            if not poleA then poleA = fake else poleB = fake end
         end
     end
-    if grid then gfx.circle(grid[1], grid[2], 2.6, 0x7fd9b8ff) end
-    for _, seg in ipairs(DIORAMA_ITEMS) do
-        local len = seg[2] - seg[1]
-        for i = 0, 2 do
-            local u = (clock * 1.6 / len + i / 3) % 1
-            drawItemShape(seg[3], (ox + seg[1] + u * len) * TILE, (oy + 2.5) * TILE)
-        end
+    local function linkTo(fromX, fromY, target)
+        if not (fromX and target) then return end
+        local tx, ty = buildingCenter(target)
+        gfx.line(fromX + 1, fromY + 3, tx + 1, ty + 3, 3, 0x0a14106a)
+        gfx.line(fromX, fromY, tx, ty, 2, 0xd9aa6cff)
+        local dx, dy = tx - fromX, ty - fromY
+        local length = math.max(1, math.sqrt(dx * dx + dy * dy))
+        local ux, uy = dx / length, dy / length
+        gfx.line(tx, ty, tx - ux * 7 - uy * 3, ty - uy * 7 + ux * 3, 1.5, 0xd9aa6cff)
+        gfx.line(tx, ty, tx - ux * 7 + uy * 3, ty - uy * 7 - ux * 3, 1.5, 0xd9aa6cff)
     end
+    if turbineX then
+        linkTo(turbineX, turbineY, poleA)
+        linkTo(turbineX, turbineY, poleB)
+    end
+    if poleA then
+        local px, py = buildingCenter(poleA)
+        linkTo(px, py, displayBuildings[1])
+    end
+    if poleB then
+        local px, py = buildingCenter(poleB)
+        linkTo(px, py, displayBuildings[5])
+    end
+
+    buildingAt, selectedBuilding, currentTool = oldLookup, oldSelection, oldTool
     local halfW, halfH = W / zoom * 0.5, H / zoom * 0.5
     drawCloudShadows(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
     gfx.camera_reset()
@@ -2003,7 +2380,7 @@ local function drawPowerDashboard()
     drawBackdrop()
     panel(16, 14, UI.w - 32, UI.h - 28, PAL.panel, PAL.border, true)
     drawText("ELECTRICAL GRID", 36, 28, 18, 0xe4edddff)
-    drawFit("Watts are power flow, joules are stored energy. Connect machines with the WIRE tool.", 38, 52, UI.w - 76, 10, PAL.muted, 9)
+    drawFit("Watts are power flow, joules are stored energy. Route power with one-way, range-limited WIRE links.", 38, 52, UI.w - 76, 10, PAL.muted, 9)
 
     local cardY, cardH, gap = 76, 58, 10
     local cardW = (UI.w - 72 - gap * 3) / 4
@@ -2022,12 +2399,12 @@ local function drawPowerDashboard()
 
     local listTop = cardY + cardH + 14
     drawText("NETWORKS  " .. tostring(#powerNetworks), 38, listTop, 11, PAL.text)
-    drawFit("Each cable carries 1.8 kW. Efficiency falls with cable length.", 140, listTop + 1, UI.w - 190, 10, PAL.dim, 9)
+    drawFit("Wires are one-way and range-limited; colors are visual labels. Poles extend range.", 140, listTop + 1, UI.w - 190, 10, PAL.dim, 9)
     local rowY, rowH = listTop + 22, 54
     local footerTop = UI.h - 52 - 34
     local maxRows = math.max(1, math.floor((footerTop - rowY) / rowH))
     if #powerNetworks == 0 then
-        drawFit("No buildings yet. Buy a generator in SHOP, place it, then connect machines to it with WIRE.", 40, rowY + 8, UI.w - 80, 11, PAL.muted, 9)
+        drawFit("No power network yet. Place a wind turbine, then wire it into electric poles and machines.", 40, rowY + 8, UI.w - 80, 11, PAL.muted, 9)
     else
         for i, network in ipairs(powerNetworks) do
             if i > maxRows then break end
@@ -2067,11 +2444,19 @@ local function techRequirementText(definition)
     return "Requires " .. techName(definition.tech)
 end
 
+local function getShopBuildings()
+    local result = {}
+    for _, definition in ipairs(BUILDINGS) do
+        if not definition.hidden then result[#result + 1] = definition end
+    end
+    return result
+end
+
 local function drawShop()
     drawBackdrop()
     panel(16, 14, UI.w - 32, UI.h - 28, PAL.panel, PAL.border, true)
     drawText("BUILDING SHOP", 36, 28, 18, 0xe4edddff)
-    drawFit("Buy structures into your inventory, then place them with BUILD.", 38, 52, UI.w - 260, 10, PAL.muted, 9)
+    drawFit("Build a small coal-powered business, then research ironworking and water systems.", 38, 52, UI.w - 260, 10, PAL.muted, 9)
     drawRight("$ " .. commas(money), UI.w - 38, 30, 16, PAL.gold)
 
     local cols = if UI.w >= 1000 then 3 else 2
@@ -2081,12 +2466,13 @@ local function drawShop()
     local avail = UI.h - 52 - 14 - top
     local rows = math.max(1, math.floor((avail + gap) / (cardH + gap)))
     local perPage = rows * cols
-    local pageCount = math.max(1, math.ceil(#BUILDINGS / perPage))
+    local shopList = getShopBuildings()
+    local pageCount = math.max(1, math.ceil(#shopList / perPage))
     shopPage = clamp(shopPage, 1, pageCount)
     local cardW = (UI.w - 72 - gap * (cols - 1)) / cols
     local first = (shopPage - 1) * perPage + 1
-    for i = first, math.min(#BUILDINGS, first + perPage - 1) do
-        local definition = BUILDINGS[i]
+    for i = first, math.min(#shopList, first + perPage - 1) do
+        local definition = shopList[i]
         local buildingID, buildingName, buildingCost = definition.id, definition.name, definition.cost
         local slot = i - first
         local x = 36 + (slot % cols) * (cardW + gap)
@@ -2099,7 +2485,8 @@ local function drawShop()
         local textW_ = cardW - 62 - btnW - 22
         drawFit(buildingName, textX, y + 8, cardW - 62 - 12, 12, locked and PAL.dim or PAL.text, 9)
         local power = definition.power or {}
-        local powerLabel = if power.generateW then formatPower(power.generateW) .. " output"
+        local powerLabel = if power.wireReach then tostring(power.wireReach) .. " tile wire reach / " .. (power.wireColors or 1) .. " colors"
+            elseif power.generateW then formatPower(power.generateW) .. (power.wind and " variable output" or " output")
             elseif power.demandW then power.demandW .. " W load"
             elseif power.storageJ then formatEnergy(power.storageJ) .. " storage"
             else "no power use"
@@ -2384,10 +2771,16 @@ local function handleWorldTap(sx, sy)
         sfx("delete", { volume = 0.5 })
         say(def(b.type).name .. " returned to inventory", "quiet")
     elseif currentTool == "wire" then
-        if not b then say("Tap a building to connect.", "error") return end
+        if not b then say("Tap a generator or electric pole to start a wire.", "error") return end
         if not wireStart then
+            local sourcePower = def(b.type).power or {}
+            if not (sourcePower.generateW or sourcePower.storageJ or sourcePower.wireReach) then
+                say("A wire must start at a generator, battery or electric pole.", "error")
+                return
+            end
             wireStart = b.id
-            say("Select the second building")
+            local reach = sourcePower.wireReach or 6
+            say("Wire source selected. Reach: " .. reach .. " tiles. Tap its destination.")
         else
             if wireStart == b.id then wireStart = nil return end
             local first
@@ -2395,22 +2788,29 @@ local function handleWorldTap(sx, sy)
             if first then
                 local ax, ay = buildingCenter(first)
                 local bx, by = buildingCenter(b)
-                local distance = (math.abs(ax - bx) + math.abs(ay - by)) / TILE
-                if distance > 24 then say("Cable range is 24 tiles.", "error")
+                local distance = math.sqrt((ax - bx)^2 + (ay - by)^2) / TILE
+                local sourcePower = def(first.type).power or {}
+                local reach = sourcePower.wireReach or 6
+                if distance > reach then
+                    say("Wire out of reach (" .. reach .. " tiles). Add an electric pole to extend it.", "error")
                 else
                     local existingIndex = nil
                     for wi, wire in ipairs(wires) do
-                        if (wire.a == first.id and wire.b == b.id) or (wire.a == b.id and wire.b == first.id) then existingIndex = wi break end
+                        if (wire.from or wire.a) == first.id and (wire.to or wire.b) == b.id
+                            and (wire.color or 1) == wireColorIndex then existingIndex = wi break end
                     end
                     if existingIndex then
                         table.remove(wires, existingIndex)
                         sfx("wire_cut", { volume = 0.5 })
-                        say("Cable disconnected.", "quiet")
+                        say("One-way wire disconnected.", "quiet")
                     else
-                        local cableEfficiency = clamp(0.995 - distance * 0.0004, 0.90, 0.995)
-                        wires[#wires + 1] = { a = first.id, b = b.id, maxW = 1800, efficiency = cableEfficiency, lastW = 0 }
+                        local cableEfficiency = clamp(0.997 - distance * 0.00045, 0.90, 0.997)
+                        wires[#wires + 1] = {
+                            from = first.id, to = b.id, color = wireColorIndex,
+                            maxW = 1800, efficiency = cableEfficiency, lastW = 0,
+                        }
                         sfx("wire", { volume = 0.5 })
-                        say("Grid cable connected (1.8 kW; long runs lose more power).", "quiet")
+                        say("One-way " .. (wireColorIndex == 1 and "amber" or "blue") .. " wire connected.", "quiet")
                     end
                 end
             end
@@ -2436,11 +2836,13 @@ local function handleWorldTap(sx, sy)
                         end
                     end
                     moving.gx, moving.gy = gx, gy
+                    local removedWires = pruneOutOfRangeWires()
                     rebuildLookup()
                     selectedBuilding = moving.id
                     moveBuildingId = nil
                     sfx("build", { volume = 0.4, pitch = 1.15 })
-                    say("Building repositioned with its full footprint.", "quiet")
+                    say(removedWires > 0 and ("Building moved; " .. removedWires .. " out-of-range wire(s) removed.")
+                        or "Building repositioned with its full footprint.", "quiet")
                 else
                     say(reason == "outside map" and "The full footprint must fit inside the map." or "The destination footprint is occupied.", "error")
                 end
@@ -2524,7 +2926,10 @@ function game.pointer(phase, id, x, y)
             return
         end
         if screen == "game" then
-            gesture = { id = id, x = x, y = y, lastX = x, lastY = y, moved = false }
+            gesture = {
+                id = id, x = x, y = y, lastX = x, lastY = y, moved = false,
+                dragPipe = isPipeBuildSelected() and countInventory(selectedBuild) > 0, dragStarted = false,
+            }
         end
         local count = 0
         for _ in pairs(pointers) do count += 1 end
@@ -2565,7 +2970,12 @@ function game.pointer(phase, id, x, y)
             elseif gesture and gesture.id == id and screen == "game" then
                 local total = math.sqrt((x - gesture.x)^2 + (y - gesture.y)^2)
                 if total > 6 then gesture.moved = true end
-                if gesture.moved then
+                if gesture.moved and gesture.dragPipe and isPipeBuildSelected() then
+                    -- Track the endpoint while dragging. The actual run is laid on
+                    -- release as one Manhattan path, so diagonal pointer motion
+                    -- does not create a staircase of unnecessary elbows.
+                    gesture.dragStarted = true
+                elseif gesture.moved then
                     camera.x -= (x - oldX) / camera.zoom
                     camera.y -= (y - oldY) / camera.zoom
                     clampCamera()
@@ -2576,6 +2986,15 @@ function game.pointer(phase, id, x, y)
         local p = pointers[id]
         if phase == "up" and p and gesture and gesture.id == id and screen == "game" and not gesture.moved then
             handleWorldTap(x, y)
+        elseif phase == "up" and gesture and gesture.id == id and gesture.dragStarted then
+            local startX, startY = tileAtScreen(gesture.x, gesture.y)
+            local endX, endY = tileAtScreen(gesture.lastX, gesture.lastY)
+            if not autoPlacePipeTile(startX, startY) then
+                say(countInventory(selectedBuild) <= 0 and "Pipe inventory empty. Buy more in SHOP."
+                    or "Pipe run must start on an empty tile or matching pipe.", "error")
+            elseif autoPlacePipeLine(startX, startY, endX, endY) then
+                say("Pipe run placed with a minimum-turn route.", "quiet")
+            end
         end
         pointers[id] = nil
         delHold = nil
@@ -2626,6 +3045,7 @@ function game.key(name, down)
         elseif name == "i" then currentTool = "inspect"; pendingPlace = nil
         elseif name == "enter" or name == "return" then confirmPlacement()
         elseif name == "g" then returnScreen = "game"; screen = "power"
+        elseif name == "f" then flashlightEnabled = not flashlightEnabled; say(flashlightEnabled and "Camera flashlight enabled." or "Camera flashlight disabled.")
         elseif name == "r" then
             if currentTool == "build" then
                 buildRotation = (buildRotation + 1) % 4

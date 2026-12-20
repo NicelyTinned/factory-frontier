@@ -1,135 +1,80 @@
 # Tutorial: make your own buildings
 
-Buildings are data-driven. You normally do **not** need to edit `main.luau` to make a new extractor, conveyor, generator, battery or recipe machine. Add a definition to `building_defs.luau` and put its sprite in `spr/buildings/`.
+Buildings are data-driven. Add a definition to `building_defs.luau`; most new extractors, sellers, research machines, pipe variants, poles and lights do not need a new UI implementation.
 
-## 1. Draw the sprite
-
-The game uses 16 pixels per tile. Recommended transparent PNG sizes:
-
-| Footprint | Sprite size |
-|---|---:|
-| 1 x 1 | 16 x 16 px |
-| 2 x 2 | 32 x 32 px |
-| 3 x 2 | 48 x 32 px |
-| 4 x 3 | 64 x 48 px |
-
-Save your image in `game/spr/buildings/`. For example, `game/spr/buildings/my_machine.png`.
-
-The game loads one default texture and optional pre-rotated variants. The default art is stretched to the footprint; the renderer does not rotate the pixels for you.
-
-## 2. Add a catalogue entry
-
-Open `game/building_defs.luau`. It returns one Lua table containing all building definitions. Add a comma after the previous entry, then add your own table before the final closing brace:
+## 1. Catalogue example
 
 ```lua
 {
-    id = "my_machine",             -- unique internal ID
-    name = "My Machine",           -- shop and inspector name
-    short = "MM",                  -- small procedural label
+    id = "my_machine",
+    name = "My Machine MK1",
+    short = "MM",
     cost = 140,
-    texture = "spr/buildings/my_machine.png",
-    color = 0x6688aaff,             -- fallback color if the sprite is missing
+    color = 0x6688aaff,
     desc = "Describe what this machine does.",
     category = "Production",
-    size = { w = 2, h = 1 },        -- measured in 16 px tiles
+    size = { w = 2, h = 1 },
     machine = "recipe",
     power = { demandW = 90, priority = 2 },
     recipe = {
         inputs = { ore = 2 },
-        outputs = {
-            { item = "plate", count = 1, port = "plate_out" },
-        },
+        outputs = { { item = "plate", count = 1, port = "plate_out" } },
         seconds = 2.0,
     },
     ports = {
-        { id = "ore_in", role = "input", channel = "item",
-          x = 0, y = 0, side = 2, accepts = { "ore" } },
-        { id = "plate_out", role = "output", channel = "item",
-          x = 1, y = 0, side = 0, accepts = { "plate" } },
+        { id = "ore_in", role = "input", channel = "item", x = 0, y = 0, side = 2, accepts = { "ore" } },
+        { id = "plate_out", role = "output", channel = "item", x = 1, y = 0, side = 0, accepts = { "plate" } },
     },
 },
 ```
 
-Keep the `id` unique. The `texture` path is relative to `game/`, not to the project root.
+Port coordinates are tile offsets from the top-left corner at rotation 0. Direction values are east=0, south=1, west=2 and north=3. The runtime rotates the footprint and port offsets together.
 
-## 3. Pick a built-in machine behavior
+## 2. Item and fluid channels
 
-| `machine` | What it does | Useful fields |
+Every port should declare a channel. Use `channel = "item"` for coal, ore, plates, gears and slag; use `channel = "fluid"` for water or another fluid. An output only connects to an adjacent input when their channels match and the input accepts the packet kind.
+
+An item pipe definition uses `machine = "pipe"`, `channel = "item"` and four input/output ports, one for each side. A fluid pipe uses the same port layout with `channel = "fluid"`. Pipe routing prefers straight ahead and uses another connected exit when the straight side is unavailable, so corners and branches work without rotating the pipe tiles. Dragging while a pipe is selected auto-builds a connected path; stock is consumed once for each newly placed tile.
+
+Packets inside pipes are hidden in normal play. The inspector shows the kinds and counts inside the selected pipe. This is deliberately different from item previews drawn over every pipe tile.
+
+## 3. Built-in behaviors
+
+| `machine` | Behavior | Useful fields |
 |---|---|---|
-| `producer` | Creates one item on a timer | `product`, `interval`, output port |
-| `belt` | Moves items from input to output | `speed`, input/output ports |
-| `pipe` | Carries items straight through | `speed`, four directional port pairs |
-| `splitter` | Sends items to connected outputs in rotation | `speed`, one input and multiple outputs |
-| `router` | Chooses an output whose `accepts` filter matches the item | filtered output ports |
-| `recipe` | Consumes buffered input items and creates recipe outputs | `recipe.inputs`, `recipe.outputs`, `recipe.seconds` |
-| `seller` | Turns delivered items into Money | input port |
-| `lab` | Turns delivered items into Research Points | input port |
-| `generator` | Adds continuous electrical generation | `power.generateW` |
-| `solar` | Adds generation scaled by daylight | `power.generateW`, `power.solar = true` |
-| `battery` | Stores electrical energy | `storageJ`, `maxChargeW`, `maxDischargeW` |
+| `producer` | Creates a product on a timer. | `product`, `interval`, `productChannel`, output port |
+| `pipe` | Carries packets through four-way connections. | `channel`, `speed`, directional ports |
+| `recipe` | Buffers inputs and creates outputs. | `recipe.inputs`, `recipe.outputs`, `recipe.seconds` |
+| `seller` | Converts delivered items into Money. | item input ports |
+| `lab` | Converts delivered items into Research Points. | item input ports |
+| `fluid_tank` | Stores fluid packets. | fluid input ports, `fluidCapacity` |
+| `generator` | Supplies electricity. | `power.generateW`, optional `power.wind` |
+| `pole` | Relays outgoing power links. | `power.wireReach`, optional `power.wireColors` |
+| `light` | Adds night lighting without grid demand. | `lightRadius`, `lightColor` |
 
-For a basic mining building, copy the Extractor definition and change `id`, `name`, `product`, `interval`, `texture` and its port. For a machine that transforms items, use `machine = "recipe"` and change the recipe table.
-
-## 4. Add power consumption or generation
-
-Any definition can include a `power` table.
+## 4. Add power
 
 ```lua
--- Machine that consumes 90 watts.
+-- Consumer
 power = { demandW = 90, priority = 2 }
 
--- Generator that produces 600 watts.
-power = { generateW = 600 }
+-- Wind generator
+power = { generateW = 430, wind = true }
 
--- Solar generator that varies with daylight.
-power = { generateW = 520, solar = true }
-
--- Battery with 3.6 million joules of storage.
-power = {
-    storageJ = 3600000,
-    maxChargeW = 500,
-    maxDischargeW = 700,
-    roundTripEfficiency = 0.92,
-}
+-- Relay pole with fourteen-tile range and two visual colors
+power = { wireReach = 14, wireColors = 2 }
 ```
 
-Use watts for rates and joules for storage. `priority` controls which consumers receive power first: higher numbers have higher priority. The current defaults use 3 for critical machines, 2 for normal equipment and 1 for optional equipment.
+WIRE connections are one-way: the first selected building is the source, and the second is the destination. Generators and batteries use a default reach of six tiles. Poles can relay power only after a live directed path reaches them. Wire colors are visual labels, not separate electrical networks.
 
-Connect the building to a generator using **WIRE**. Electrical links are separate from item ports. If a machine has no power connection, its `powerRatio` is normally 0 and power-dependent work pauses.
+## 5. Research and lighting
 
-## 5. Place and test the building
+For a research-gated building, set `tech` to an ID in the `TECH` table near the top of `main.luau`. A building's `isUnlocked` check uses that shared research ID, so one research can unlock multiple buildings. For a cosmetic light, use `machine = "light"`, a `lightRadius` in tiles and a `lightColor` value. Light buildings and the camera flashlight do not consume electricity.
 
-1. Save `building_defs.luau` and the PNG file.
-2. Run the project again so `game.load()` loads the updated catalogue and textures.
-3. Open a new factory or load your save.
-4. Open **SHOP** and buy the new building. It appears automatically because the shop and inventory read the catalogue.
-5. Select it in **BUILD**, rotate it if needed and place it.
-6. Use **INSPECT** to check its ports and power state. Use **GRID** to inspect the network.
+## 6. Test in the game
 
-Building definitions are available to the shop automatically. Buildings that include a `tech = "some_tech_id"` field are locked until a matching research entry is added to the `TECH` table near the top of `main.luau`; that research entry's `unlocks` field must equal the building ID.
-
-## 6. Understand item ports
-
-Port coordinates are tile offsets from the building's top-left corner at rotation 0. Direction values are:
-
-- `0`: east
-- `1`: south
-- `2`: west
-- `3`: north
-
-A port's `x` and `y` identify the tile it belongs to. `side` identifies which direction the port faces. An output connects to an adjacent input facing the opposite direction. The optional `accepts` list restricts which item types may enter or leave a port.
-
-For a 2 x 2 building, a second west-facing inlet on the lower tile could be:
-
-```lua
-{ id = "ore_in_bottom", role = "input", channel = "item",
-  x = 0, y = 1, side = 2, accepts = { "ore" } },
-```
-
-The runtime rotates the full footprint and the port offsets together. Make sure each port's `x` and `y` stays inside the unrotated footprint.
-
-## 7. When you need a completely new machine behavior
-
-The data-driven definitions cover the behaviors listed above. For something entirely new, add the behavior to `updateFactory(dt)` for timed work or to `routeItem(item, dt)` for item arrival/transport. Add a matching draw branch in `drawBuilding(b)` if the machine needs a custom procedural visual; otherwise use a sprite texture.
-
-The existing definitions are useful examples: `foundry` shows a large multi-port recipe machine, `assembly_plant` shows multiple inlets, and `sorting_hub` shows output filtering.
+1. Save `building_defs.luau` and any texture file under `spr/buildings/`.
+2. Run the project in the Tiny Engine runtime.
+3. Start or load a factory, buy/select the building, and inspect its ports.
+4. Connect compatible ports and verify the correct channel and machine behavior.
+5. Use WIRE and GRID to verify directed power delivery, then inspect the building at night to see any cosmetic light effect.

@@ -1,70 +1,77 @@
-# Factory Frontier
+# Factory Frontier 1.3.0
 
-Factory Frontier is a touch-friendly factory-building sandbox made with the tiny-engine Luau API. The world is a 1000 x 1000 grid of 16-pixel tiles.
+Factory Frontier is a touch-friendly factory-building sandbox made with the Tiny Engine Luau API. The world is a 1000 x 1000 grid of 16-pixel tiles.
 
-## Start a factory
+## Your first factory
 
-A new factory starts as an **empty site** with $650 and no buildings in inventory. Open **SHOP** to buy your first structures. A practical first setup is:
+A new factory starts with **$650** and a starter kit in your build inventory:
 
-1. Buy a Geothermal Power Plant, an Extractor, a Conveyor and a Market Dock.
-2. Place the power plant, extractor, conveyor and Market Dock. Use **WIRE** to connect every powered machine into the same electrical network. You can connect each machine directly to the generator or daisy-chain cables between buildings.
-3. Place the conveyor next to the extractor output and the Market Dock next to the conveyor output. Item ports connect automatically when they touch and face one another.
-4. Open **GRID** to check generation, demand, cable capacity, stored energy and brownouts.
+| Building | Starter stock | Purpose |
+|---|---:|---|
+| Item Pipe MK1 | 16 | Moves solid items through connected pipe runs. Rusty starter tier. |
+| Fluid Pipe MK1 | 10 | Moves water and other fluids on a separate channel. |
+| Coal Extractor MK1 | 1 | Produces coal for selling and research. |
+| Van Depot MK1 | 1 | Sells delivered items for Money. |
+| Wind Turbine MK1 | 1 | Starter power generation. Output changes with wind. |
+| Research Center MK1 | 1 | Converts delivered materials into Research Points. |
+| Electric Pole MK1 | 6 | Relays one-way power wires up to 14 tiles away; supports two visual wire colors. |
 
-The starting factory is intentionally empty. Existing building definitions remain in the shop as examples and can be extended or replaced by custom definitions.
+A simple opening setup is: place the wind turbine, connect it to an electric pole, then run one-way wires from that pole to the coal extractor, van depot and research center. Put an item pipe next to the coal extractor output and connect it to the van depot or research center input. Item ports connect automatically when adjacent and facing each other. Power cables and item/fluid pipes are separate systems.
+
+The starter wind turbine produces enough power for the initial machines under normal conditions. Wire direction and reach still matter: an unpowered pole cannot relay power, and a wire only carries power from its source end to its destination end.
 
 ## Main controls
 
 - Drag the map to pan. Pinch to zoom. The `+`, `-` and `1:1` buttons also control zoom.
-- **BUILD**: choose an owned building, rotate with `R` or `ROTATE`, then tap the intended top-left tile.
+- **BUILD**: choose an owned building, then tap to preview and tap again to place. `R` or **ROTATE** changes orientation. QUICK places on the first tap.
+- **Pipe auto-build**: select Item Pipe or Fluid Pipe, then drag across the map. On release, the game lays one connected Manhattan path between the start and end tiles, using at most one elbow. Runs stop at occupied tiles or when you run out of pipe stock.
 - **DELETE**: tap any tile in a building to return the whole building to inventory.
-- **WIRE**: tap two buildings to connect or disconnect their power-grid cable. Cable range is 24 tiles. Cables do not replace item ports.
+- **WIRE**: tap a generator, battery or electric pole, then tap a destination. Connections are one-way. The source's reach is shown while selecting a destination. Generators and batteries have a default 6-tile reach; Electric Pole MK1 has 14-tile reach.
+- **Wire colors**: while using WIRE, tap the color control to switch between amber and blue. Colors are visual labels, not separate electrical grids.
 - **EDIT**: select a building, then tap its new top-left tile to move its entire footprint.
-- **INSPECT**: inspect footprint, rotation, ports, recipe buffers and power state.
+- **INSPECT**: inspect ports, pipe contents, stored fluid, recipes and power state. Moving packets are hidden inside pipes during normal play and are listed only in the inspector.
 - **GRID**: open the live electrical dashboard (`G`).
-- **SHOP**: buy buildings. **RESEARCH**: unlock research-gated buildings. **SAVES**: manage named saves.
-- Building: pick a building in the left drawer, tap the map to preview it, rotate (ROTATE or R) if needed, then tap it again or press PLACE. QUICK places on one tap.
-- Save names: use the on-screen keyboard (BACKSPACE included) or a physical keyboard.
-- Keyboard shortcuts: `B` build, `D` delete, `W` wire, `E` edit, `I` inspect, `R` rotate, arrow keys pan, `Escape` opens the menu.
+- **SHOP**: buy buildings. **RESEARCH**: unlock advanced buildings. **SAVES**: manage named saves.
+- **Flashlight**: use the on-screen toggle or press `F`. At night the world is darker; the camera flashlight brightens the area around the view. Lamp Posts and Floodlights add cosmetic light pools and do not consume power.
+- Keyboard shortcuts: `B` build, `D` delete, `W` wire, `E` edit, `I` inspect, `R` rotate, `F` flashlight, arrow keys pan, `Escape` opens the menu.
+
+## Starter progression
+
+Coal is your first material. Send it to the Van Depot to earn Money, or feed it into the Research Center for Research Points. Use research to expand:
+
+| Research | Unlocks |
+|---|---|
+| Metalworks | Iron Extractor MK1 and Smelter MK1; ore becomes metal plates. |
+| Waterworks | Water Pump MK1 and Water Tank MK1; water travels through fluid pipes. |
+| Mechanical Assembly | Assembler and gear production. |
+| Smart Routing | Splitter for branching item lines. |
+| Heavy Foundry | Foundry for plates and slag. |
+| Industrial Assembly | Larger Assembly Plant. |
+| Item Routing Matrix | Sorting Hub with filtered outputs. |
+
+The shop also includes Lamp Posts and Floodlights. These are cosmetic and are useful for lighting larger factory areas at night.
+
+## Pipes, ports and production
+
+Item Pipes and Fluid Pipes are distinct one-tile buildings. Each has four inputs and four outputs on its own channel. Pipes prefer to keep moving straight, but when the straight exit is unavailable they route into any connected side other than the side they entered from. This allows elbows, corners and junctions without rotating individual pipe tiles.
+
+The item channel carries coal, ore, plates, gears and slag. The fluid channel currently carries water into Fluid Tanks. Port connections are spatial and automatic: an output must touch an input facing back toward it, and both ports must use the same channel. The **INSPECT** panel shows packets currently inside a selected pipe; packets are not drawn on pipes in the world view.
 
 ## Electricity
 
-The electrical simulation uses real power and energy units:
+The electrical simulation uses watts (W) for power and joules (J) for stored energy. `energyJ = powerW * seconds`. Each cable has a 1,800 W transmission capacity and length-based efficiency. Consumers are supplied by priority. A machine without a directed path from a live generator or charged battery does not receive power.
 
-- **Watt (W)** is power, or energy transferred per second.
-- **Joule (J)** is stored or consumed energy.
-- `energyJ = powerW * seconds`.
-- 1 kW = 1,000 W; 1 kWh = 3,600,000 J.
+Every cable is a one-way edge from the building selected first to the building selected second. Poles relay power along outgoing links. The wire color can be amber or blue, but color is currently a visual label only; both colors share the same electrical network and capacity rules.
 
-Buildings can generate power, consume power or store energy. Buildings connected by WIRE belong to one electrical network. Each new cable has a 1,800 W transmission capacity. Efficiency varies with cable length, from about 99.5% on short runs to about 98.5% at the 24-tile range limit. Network capacity limits delivery and cable efficiency creates transmission losses.
+See `POWER_SYSTEM.md` for the power model and `BUILDING_SYSTEM.md` for ports and machine behavior.
 
-The included power structures are:
-
-- **Geothermal Power Plant**: steady 1,200 W generation.
-- **Solar Array**: up to 520 W, varying with the in-game day/night cycle.
-- **Battery Bank**: 3,600,000 J capacity, 500 W maximum charge rate, 700 W maximum discharge rate, 92% round-trip efficiency.
-
-Machines declare `power.demandW`. Higher `power.priority` values are served first. A fully supplied machine runs normally; partial power slows its production or transport; a fully unpowered machine pauses. A battery absorbs spare generation and discharges during shortages. The GRID screen shows generation, load, delivered power, storage, network capacity and estimated losses.
-
-See `POWER_SYSTEM.md` for the power-definition fields and simulation details.
-
-## Production and research
-
-Items move physically between compatible, adjacent item ports. The included examples cover extraction, belts, pipes, splitters, routing, recipes, selling and research. Smelters turn ore into plates; assemblers combine plates into gears; the Foundry creates plates and slag; the Research Lab converts goods into Research Points.
-
-Research unlocks selected structures. Buildings without a `tech` field are available immediately in the shop.
-
-## Assets
+## Assets and saves
 
 - `spr/grass_1.png` through `spr/grass_4.png`: 16 x 16 grass variants.
-- `spr/buildings/`: optional building textures. Missing textures use procedural fallback art.
+- `spr/buildings/`: optional building textures. Missing textures use procedural art.
+- `spr/deco_*.png`, `spr/cloud_shadow_*.png`: meadow decorations and cloud-shadow textures.
 - `mus/bgm_normal.wav`: looping background music.
-- `spr/deco_*.png`: grass decorations. `spr/cloud_shadow_*.png`: tileable cloud-shadow textures.
-- `snd/*.wav`: ui_click, build, cash, delete, error, wire, wire_cut, research, upgrade, buy, power_low. Missing sound files are ignored.
-- `tools/`: scripts that regenerate the sprites and sound effects.
+- `snd/*.wav`: UI and gameplay sound effects. Missing sound files are ignored.
+- `tools/`: scripts that regenerate the original generated sprites and sound effects.
 
-Texture paths are relative to the `game/` directory. Building textures should normally be 16 pixels per footprint tile; for example, a 2 x 2 building uses 32 x 32 pixels.
-
-## Saves
-
-Named saves, autosaves, buildings, item buffers, cable characteristics and battery charge are persisted. The save loader remains compatible with older version-2 factory saves; new saves use version 3.
+New saves use payload version 4. Older saves migrate conveyors, turbo belts and the previous item pipe into Item Pipe MK1; old extractors become Iron Extractor MK1; sellers and labs become Van Depot and Research Center. Old ore-extractor saves receive Metalworks access so their migrated machines remain usable. Old power links are oriented away from available generators/batteries where possible; links beyond the new source reach are removed and should be rebuilt through poles.
