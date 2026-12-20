@@ -9,7 +9,7 @@
 - Installed all four supplied grass textures in `spr/` and the supplied soundtrack in `mus/bgm_normal.wav`.
 - Added `CUSTOM_BUILDINGS_TUTORIAL.md`, `POWER_SYSTEM.md`, and updated project documentation.
 
-The project source has been checked for delimiter/string balance, catalogue ID uniqueness, config validity, and asset integrity. The Tiny Engine runtime/compiler was not available in this workspace, so a live in-engine launch test could not be performed here.
+The project source has been checked for delimiter/string balance, catalogue ID uniqueness, config validity, and asset integrity. The game runtime/compiler was not available in this workspace, so a live in-engine launch test could not be performed here.
 
 # Factory Frontier 1.2.0 changes (polish update)
 
@@ -34,7 +34,7 @@ The project source has been checked for delimiter/string balance, catalogue ID u
 - `snd/`: `ui_click`, `build`, `cash`, `delete`, `error`, `wire`, `wire_cut`, `research`, `upgrade`, `buy`, `power_low`.
 - Re-generate with `python3 tools/gen_sprites.py` and `python3 tools/gen_sfx.py` (needs pillow and numpy).
 
-**Verification**: see the notes delivered with this update. The Tiny Engine runtime was not available, so the game was run against a mock engine, not the real one.
+**Verification**: see the notes delivered with this update. The game runtime was not available, so the game was run against a mock engine, not the real one.
 
 # Factory Frontier 1.2.1 changes (bigger buildings and placement flow)
 
@@ -70,4 +70,15 @@ The project source has been checked for delimiter/string balance, catalogue ID u
 **Compatibility and verification**
 - Save payloads now use version 4. Old conveyors, turbo belts and the previous pipe migrate to Item Pipe MK1; old extractor, seller and lab buildings migrate to their new equivalents. Migrated old extractors are granted Metalworks access. Legacy power links are oriented away from available generators/batteries where possible; links beyond the new source reach are removed so they can be rebuilt through poles.
 - Updated the menu diorama and project documentation for the new starter factory.
-- No Tiny Engine runtime/compiler is installed in this workspace, so the in-engine launch and gameplay checks could not be run here. Static source/config/asset checks are performed before packaging.
+- No game runtime/compiler is installed in this workspace, so the in-engine launch and gameplay checks could not be run here. Static source/config/asset checks are performed before packaging.
+
+
+# Factory Frontier 1.3.1 changes (startup fix and publisher branding)
+
+- Fixed the Luau startup compile failure caused by the top-level chunk exceeding its 200-local-register limit. Late helper functions are now stored on the existing `game` table instead of creating additional top-level locals.
+- Set the publisher/company metadata to **NicelyTinned**.
+- Replaced the placeholder Android application identifier with `com.nicelytinned.factoryfrontier`.
+- Updated the app version to 1.3.1 and Android version code to 3.
+- Removed the former runtime-vendor name from project-facing documentation.
+
+The source now has 200 or fewer top-level local declarations. Static source, configuration, and archive checks are included with this delivery; a live runtime launch could not be performed because the game runtime/compiler is not installed in this workspace.

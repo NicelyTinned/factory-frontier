@@ -1,6 +1,8 @@
-# Factory Frontier 1.3.0
+# Factory Frontier 1.3.1
 
-Factory Frontier is a touch-friendly factory-building sandbox made with the Tiny Engine Luau API. The world is a 1000 x 1000 grid of 16-pixel tiles.
+Factory Frontier is a touch-friendly factory-building sandbox built with Luau and the game runtime API. The world is a 1000 x 1000 grid of 16-pixel tiles.
+
+**Publisher: NicelyTinned**
 
 ## Your first factory
 

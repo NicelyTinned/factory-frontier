@@ -2357,7 +2357,7 @@ local function drawMenu()
         nameKeyboard = false
         screen = "saves"
     end, 0x38604fff, false, 13)
-    drawText("1000 x 1000 tiles  -  touch and mouse  -  Luau", x + 2, UI.h - 28, 10, 0x6f9180ff)
+    drawText("1000 x 1000 tiles  -  touch and mouse  -  NicelyTinned", x + 2, UI.h - 28, 10, 0x6f9180ff)
     gfx.camera_reset()
 end
 
@@ -2859,7 +2859,7 @@ end
 
 local game = {}
 
-local function loadSmooth(path)
+function game.loadSmooth(path)
     -- cloud shadows need smooth scaling; fall back to the default filter if unsupported
     local ok, result = pcall(gfx.image, path, "linear")
     if ok and result then return result end
@@ -2881,8 +2881,8 @@ function game.load()
         if image then decorImages[#decorImages + 1] = image end
     end
     cloudLayers = {
-        { image = loadSmooth("spr/cloud_shadow_1.png"), size = 1536, vx = 11, vy = 4.2, ox = 120, oy = 340, strength = 1.0 },
-        { image = loadSmooth("spr/cloud_shadow_2.png"), size = 2304, vx = 6.5, vy = 2.4, ox = 900, oy = 150, strength = 0.85 },
+        { image = game.loadSmooth("spr/cloud_shadow_1.png"), size = 1536, vx = 11, vy = 4.2, ox = 120, oy = 340, strength = 1.0 },
+        { image = game.loadSmooth("spr/cloud_shadow_2.png"), size = 2304, vx = 6.5, vy = 2.4, ox = 900, oy = 150, strength = 0.85 },
     }
     buildingTextures = {}
     for _, definition in ipairs(BUILDINGS) do
@@ -2909,14 +2909,14 @@ function game.resize()
     clampCamera()
 end
 
-local function pointerToUI(x, y)
+function game.pointerToUI(x, y)
     return x / UI.s, y / UI.s
 end
 
 function game.pointer(phase, id, x, y)
     if phase == "down" then
         pointers[id] = { x = x, y = y }
-        local ux, uy = pointerToUI(x, y)
+        local ux, uy = game.pointerToUI(x, y)
         if hitButton(ux, uy) then
             gesture = nil
             return
@@ -3005,15 +3005,15 @@ function game.pointer(phase, id, x, y)
     end
 end
 
-local function isBackspace(name)
+function game.isBackspace(name)
     return name == "backspace" or name == "bksp" or name == "delete"
 end
 
 function game.key(name, down)
-    if isBackspace(name) and not down then delHold = nil end
+    if game.isBackspace(name) and not down then delHold = nil end
     if not down then return end
     if screen == "saves" and savePurpose == "save" and nameKeyboard then
-        if isBackspace(name) then
+        if game.isBackspace(name) then
             backspaceName()
         elseif name == "space" then
             appendName(" ")

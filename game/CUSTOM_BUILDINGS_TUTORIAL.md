@@ -74,7 +74,7 @@ For a research-gated building, set `tech` to an ID in the `TECH` table near the 
 ## 6. Test in the game
 
 1. Save `building_defs.luau` and any texture file under `spr/buildings/`.
-2. Run the project in the Tiny Engine runtime.
+2. Run the project in the game runtime.
 3. Start or load a factory, buy/select the building, and inspect its ports.
 4. Connect compatible ports and verify the correct channel and machine behavior.
 5. Use WIRE and GRID to verify directed power delivery, then inspect the building at night to see any cosmetic light effect.
