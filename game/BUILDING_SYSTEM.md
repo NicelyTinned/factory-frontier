@@ -121,9 +121,10 @@ For a custom behavior that does not fit these machine types, add a new machine c
 
 ## 6. Included examples
 
-- `Foundry`: `2x2`, two west-side ore inputs, east-side plate and slag outputs.
-- `Assembly Plant`: `3x2`, two separate plate inputs, one gear output.
-- `Sorting Hub`: `2x4`, four input offsets and four item-filtered output offsets.
+- `Extractor`, `Market Dock`, `Research Lab`, `Smelter`: `2x2`. `Assembler`: `3x2`. Conveyor, Turbo Belt, Splitter and Item Pipe stay `1x1`.
+- `Foundry`: `3x3`, two west-side ore inputs, east-side plate and slag outputs.
+- `Assembly Plant`: `4x3`, two separate plate inputs, one gear output.
+- `Sorting Hub`: `3x4`, four input offsets and four item-filtered output offsets.
 - `Item Pipe`: `1x1`, four input and four output ports.
 
 The building save payload stores the building type, anchor tile, rotation, machine buffers and routing cursor. Port layouts are read from the catalog when a save is loaded, so saved factories retain the current definitions.
@@ -134,3 +135,8 @@ Built-in texture filenames are `extractor.png`, `conveyor.png`, `seller.png`, `l
 ## 7. Custom building tutorial
 
 For a step-by-step guide to drawing sprites, adding catalogue entries, choosing machine behaviors, wiring item ports and assigning electrical demand/generation/storage, see `CUSTOM_BUILDINGS_TUTORIAL.md` and `POWER_SYSTEM.md`.
+
+## Placement flow and gauges
+
+- Build mode is a two-step flow: pick a building in the drawer, tap the map to preview it (the tapped tile is the middle of the footprint), rotate with ROTATE or `R`, then tap the preview again, press PLACE, or press Enter. Escape or CANCEL drops the preview. The QUICK toggle in the drawer places on the first tap instead (handy for belts).
+- A building definition may include `gauge = { x, y, w, h }`, a pixel rectangle inside its sprite that the game fills with the live battery charge.

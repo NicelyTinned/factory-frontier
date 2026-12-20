@@ -23,6 +23,8 @@ The starting factory is intentionally empty. Existing building definitions remai
 - **INSPECT**: inspect footprint, rotation, ports, recipe buffers and power state.
 - **GRID**: open the live electrical dashboard (`G`).
 - **SHOP**: buy buildings. **RESEARCH**: unlock research-gated buildings. **SAVES**: manage named saves.
+- Building: pick a building in the left drawer, tap the map to preview it, rotate (ROTATE or R) if needed, then tap it again or press PLACE. QUICK places on one tap.
+- Save names: use the on-screen keyboard (BACKSPACE included) or a physical keyboard.
 - Keyboard shortcuts: `B` build, `D` delete, `W` wire, `E` edit, `I` inspect, `R` rotate, arrow keys pan, `Escape` opens the menu.
 
 ## Electricity
@@ -57,7 +59,9 @@ Research unlocks selected structures. Buildings without a `tech` field are avail
 - `spr/grass_1.png` through `spr/grass_4.png`: 16 x 16 grass variants.
 - `spr/buildings/`: optional building textures. Missing textures use procedural fallback art.
 - `mus/bgm_normal.wav`: looping background music.
-- `snd/ui_click.wav`, `snd/build.wav` and `snd/cash.wav`: optional sound effects. Missing sound files are ignored.
+- `spr/deco_*.png`: grass decorations. `spr/cloud_shadow_*.png`: tileable cloud-shadow textures.
+- `snd/*.wav`: ui_click, build, cash, delete, error, wire, wire_cut, research, upgrade, buy, power_low. Missing sound files are ignored.
+- `tools/`: scripts that regenerate the sprites and sound effects.
 
 Texture paths are relative to the `game/` directory. Building textures should normally be 16 pixels per footprint tile; for example, a 2 x 2 building uses 32 x 32 pixels.
 

@@ -21,7 +21,8 @@ local clock = 0
 local camera = { x = WORLD_W * 0.5, y = WORLD_H * 0.5, zoom = 1 }
 local grass = {}
 local buildingTextures = {}
-local shaderClouds = nil
+local cloudLayers = {}
+local decorImages = {}
 local sounds = {}
 local bgm = nil
 
@@ -54,16 +55,24 @@ local pinchCenter = nil
 local pointers = {}
 local gesture = nil
 local uiButtons = {}
-local uiText = {}
+local uiBlockers = {}
+local UI = { s = 1, w = 960, h = 540 } -- virtual UI canvas (see computeUI)
+local shopPage, researchPage = 1, 1
+local pendingPlace = nil -- { tx, ty }: tile the player tapped while previewing a placement
+local quickPlace = false -- true = a single tap places immediately
+local shiftFlip = false
+local delHold = nil
+local powerWarnCooldown = 0
+local wasBrownout = false
 
 local TECH = {
     { id = "metalworks", name = "Metalworks", tier = 1, cost = 18, desc = "Unlocks the Smelter and turns raw ore into plates.", unlocks = "smelter" },
     { id = "fast_logistics", name = "Turbo Logistics", tier = 1, cost = 32, desc = "Unlocks faster conveyor belts.", unlocks = "fast_belt" },
     { id = "assembly", name = "Mechanical Assembly", tier = 2, cost = 58, requires = "metalworks", desc = "Unlocks the Assembler and the gear production chain.", unlocks = "assembler" },
     { id = "automation", name = "Smart Routing", tier = 2, cost = 86, requires = "fast_logistics", desc = "Unlocks splitters for branching factory lines.", unlocks = "splitter" },
-    { id = "foundry_tech", name = "Heavy Foundry", tier = 2, cost = 105, requires = "metalworks", desc = "Unlocks a 2x2 multi-port foundry with two input and two output ports.", unlocks = "foundry" },
-    { id = "assembly_plant_tech", name = "Industrial Assembly", tier = 3, cost = 155, requires = "assembly", desc = "Unlocks a 3x2 plant with separate inlets for each plate feed.", unlocks = "assembly_plant" },
-    { id = "sorting_hub_tech", name = "Item Routing Matrix", tier = 3, cost = 125, requires = "automation", desc = "Unlocks a 2x4 item router with four filtered output lines.", unlocks = "sorting_hub" },
+    { id = "foundry_tech", name = "Heavy Foundry", tier = 2, cost = 105, requires = "metalworks", desc = "Unlocks a 3x3 multi-port foundry with two input and two output ports.", unlocks = "foundry" },
+    { id = "assembly_plant_tech", name = "Industrial Assembly", tier = 3, cost = 155, requires = "assembly", desc = "Unlocks a 4x3 plant with separate inlets for each plate feed.", unlocks = "assembly_plant" },
+    { id = "sorting_hub_tech", name = "Item Routing Matrix", tier = 3, cost = 125, requires = "automation", desc = "Unlocks a 3x4 item router with four filtered output lines.", unlocks = "sorting_hub" },
 }
 
 local function clamp(value, low, high)
@@ -97,10 +106,24 @@ local function getBuildingTexture(id, direction)
     return textures[facing] or textures.default
 end
 
-local function say(message)
+local function sfx(name, opts)
+    local sound = sounds[name]
+    if not sound then return end
+    opts = opts or {}
+    pcall(function()
+        sound:play({ volume = opts.volume or 0.5, pitch = opts.pitch or 1, bus = opts.bus or "sfx" })
+    end)
+end
+
+-- kind: nil = soft click, "error" = refusal buzz, "quiet" = caller plays its own sound.
+local function say(message, kind)
     toast.text = message
-    toast.time = 2.4
-    if sounds.click then pcall(function() sounds.click:play({ volume = 0.28, pitch = 0.92 + math.random() * 0.16, bus = "ui" }) end) end
+    toast.time = 2.6
+    if kind == "error" then
+        sfx("error", { volume = 0.34, bus = "ui" })
+    elseif kind ~= "quiet" then
+        sfx("ui_click", { volume = 0.28, pitch = 0.92 + math.random() * 0.16, bus = "ui" })
+    end
 end
 
 local function loadImage(path)
@@ -247,8 +270,8 @@ local function countInventory(id)
 end
 
 local function solarFactor()
-    -- A complete day/night cycle lasts three in-game minutes.
-    local phase = (clock % 180) / 180
+    -- A complete day/night cycle lasts three in-game minutes; a new game starts in the morning.
+    local phase = ((clock + 30) % 180) / 180
     local sun = math.max(0, math.sin(phase * math.pi * 2))
     local cloud = 0.92 + 0.08 * math.sin(clock * 0.17)
     return 0.04 + sun * 0.96 * cloud
@@ -305,6 +328,7 @@ local function newFactory()
     money, rp = 650, 0
     nextBuildingId = 1
     selectedBuilding, moveBuildingId, wireStart = nil, nil, nil
+    pendingPlace = nil
     currentTool, selectedBuild, buildRotation = "build", "conveyor", 0
     buildInventoryPage = 1
     local cx, cy = 500, 500
@@ -394,13 +418,14 @@ local function saveFactory(name, autosave)
     table.sort(slots, function(a, b) return string.lower(a.name) < string.lower(b.name) end)
     persistSlots()
     saveName = name
-    say("Saved: " .. name)
+    say("Saved: " .. name, "quiet")
+    sfx("build", { volume = 0.35, pitch = 1.25 })
     return true
 end
 
 local function applyPayload(data)
     if type(data) ~= "table" or type(data.buildings) ~= "table" then
-        say("That save file is not a valid factory.")
+        say("That save file is not a valid factory.", "error")
         return false
     end
     buildings = data.buildings or {}
@@ -449,17 +474,18 @@ local function applyPayload(data)
     end
     rebuildLookup()
     selectedBuilding, moveBuildingId, wireStart = nil, nil, nil
+    pendingPlace = nil
     screen = "game"
     autosaveTimer = 0
-    say("Factory loaded.")
+    say("Factory loaded.", "quiet")
     return true
 end
 
 local function loadSave(key)
     local raw = storage.get(key)
-    if not raw then say("Save not found.") return false end
+    if not raw then say("Save not found.", "error") return false end
     local ok, data = pcall(Json.decode, raw)
-    if not ok then say("Save data could not be read.") return false end
+    if not ok then say("Save data could not be read.", "error") return false end
     return applyPayload(data)
 end
 
@@ -520,18 +546,19 @@ local function spawnAtOutput(building, itemKind, port)
 end
 
 local function placeBuilding(id, gx, gy)
-    if countInventory(id) <= 0 then say("No " .. def(id).name .. " in inventory.") return end
-    if not isUnlocked(def(id)) then say("Research required.") return end
+    if countInventory(id) <= 0 then say("No " .. def(id).name .. " in inventory.", "error") return false end
+    if not isUnlocked(def(id)) then say("Research required.", "error") return false end
     local valid, reason = canPlaceBuilding(id, gx, gy, buildRotation)
     if not valid then
-        say(reason == "outside map" and "The full footprint must fit inside the map." or "The full building footprint is occupied.")
-        return
+        say(reason == "outside map" and "The full footprint must fit inside the map." or "The full building footprint is occupied.", "error")
+        return false
     end
     inventory[id] -= 1
     local b = addBuilding(id, gx, gy, buildRotation, 1)
     selectedBuilding = b.id
-    if sounds.build then pcall(function() sounds.build:play({ volume = 0.45, bus = "sfx" }) end) end
-    say(def(id).name .. " " .. sizeLabel(def(id), buildRotation) .. " placed")
+    sfx("build", { volume = 0.5, pitch = 0.95 + math.random() * 0.1 })
+    say(def(id).name .. " " .. sizeLabel(def(id), buildRotation) .. " placed", "quiet")
+    return true
 end
 
 local function sellValue(kind)
@@ -670,8 +697,8 @@ local function routeItem(item, dt)
         elseif machine == "seller" then
             money += sellValue(item.kind) * (destination.level or 1)
             destination.produced = (destination.produced or 0) + 1
-            if sounds.cash and destination.produced % 5 == 0 then
-                pcall(function() sounds.cash:play({ volume = 0.24, pitch = 1.0 + math.random() * 0.12, bus = "sfx" }) end)
+            if destination.produced % 5 == 0 then
+                sfx("cash", { volume = 0.24, pitch = 1.0 + math.random() * 0.12 })
             end
             removeItem(item)
             return false
@@ -883,6 +910,10 @@ local function updateFactory(dt)
         local p = definition.power or {}
         local powerRatio = if (p.demandW or 0) > 0 then (building.powerRatio or 0) else 1
         local poweredDt = dt * powerRatio
+        if definition.machine == "belt" then
+            building.anim = ((building.anim or 0) + poweredDt * (definition.speed or 2.25)
+                * (1 + ((building.level or 1) - 1) * 0.15) * TILE) % (TILE * 64)
+        end
         if definition.machine == "producer" then
             building.timer = (building.timer or 0) + poweredDt
             local interval = (definition.interval or 2.7) / (1 + ((building.level or 1) - 1) * 0.2)
@@ -908,48 +939,153 @@ local function updateFactory(dt)
     end
 end
 
+-- ============================================================================
+-- UI FOUNDATION
+-- All menus and HUD are laid out on a "virtual" canvas (UI.w x UI.h) that is
+-- scaled to the real screen with gfx.camera, so the layout cannot drift between
+-- a 960x540 desktop window and a phone. Text is always measured before it is
+-- drawn and shrunk / truncated to its box, so labels cannot spill out of panels.
+-- ============================================================================
+local HUD_H = 34
+local BAR_H = 50
+
+local PAL = {
+    panel = 0x172a23f4, panel2 = 0x22392fff, panel3 = 0x2c473bff, border = 0x45705cff,
+    text = 0xe7f0e2ff, muted = 0xa2bba9ff, dim = 0x7f988aff,
+    gold = 0xf2d28fff, cyan = 0x8edbd0ff, purple = 0xbdb5f6ff, orange = 0xffb36aff,
+    good = 0x8ee3a8ff, warn = 0xf2c76aff, bad = 0xff9a7aff,
+    btn = 0x34594aff, btnOn = 0x6a9460ff, btnOff = 0x2b3633ff,
+}
+
+local function computeUI()
+    W, H = gfx.size()
+    local s = math.max(0.85, H / 460)
+    s = math.min(s, W / 760)
+    s = math.max(s, 0.5)
+    UI.s, UI.w, UI.h = s, W / s, H / s
+end
+
+local function withAlpha(color, a)
+    local base = color - color % 256
+    return base + math.floor((color % 256) * clamp(a, 0, 1))
+end
+
+-- text metrics are cached: gfx.measure is called a lot while fitting labels
+local measureCache, lineCache, measureCount = {}, {}, 0
+
+local function textW(text, size)
+    local bySize = measureCache[size]
+    if not bySize then
+        bySize = {}
+        measureCache[size] = bySize
+    end
+    local w = bySize[text]
+    if not w then
+        w = (gfx.measure(text, size))
+        bySize[text] = w
+        measureCount += 1
+        if measureCount > 3000 then measureCache, measureCount = {}, 0 end
+    end
+    return w
+end
+
+local function lineH(size)
+    local h = lineCache[size]
+    if not h then
+        local _, mh = gfx.measure("Ag", size)
+        h = mh or size
+        lineCache[size] = h
+    end
+    return h
+end
+
+-- Shrinks text down to minSize, then truncates with "..." so it always fits maxW.
+local function fitText(text, maxW, size, minSize)
+    text = tostring(text)
+    minSize = minSize or math.max(8, size - 2)
+    local s = size
+    while s > minSize and textW(text, s) > maxW do s -= 1 end
+    if textW(text, s) <= maxW then return text, s end
+    local lo, hi = 0, #text
+    while lo < hi do
+        local mid = math.ceil((lo + hi) / 2)
+        if textW(string.sub(text, 1, mid) .. "...", s) <= maxW then lo = mid else hi = mid - 1 end
+    end
+    return string.sub(text, 1, lo) .. "...", s
+end
+
 local function drawText(text, x, y, size, color)
     gfx.text(tostring(text), x, y, size or 12, color or 0xffffffff)
 end
 
-local function panel(x, y, w, h, color)
-    gfx.rrect(x + 3, y + 4, w, h, 10, 0x07120f88)
-    gfx.rrect(x, y, w, h, 10, color or 0x172923f5)
-    gfx.rrect(x + 1, y + 1, w - 2, math.min(5, h - 2), 4, 0x9ac79b22)
+local function drawFit(text, x, y, maxW, size, color, minSize)
+    local t, s = fitText(text, maxW, size, minSize)
+    gfx.text(t, x, y, s, color or 0xffffffff)
+    return s
 end
 
-local function drawBuildingIcon(definition, x, y, size)
-    local texture = getBuildingTexture(definition.id, 0)
-    gfx.rrect(x, y, size, size, 4, 0x152820ff)
-    if texture then
-        local footprint = definition.size or { w = 1, h = 1 }
-        local aspect = (footprint.w or 1) / (footprint.h or 1)
-        local drawW, drawH = size, size
-        if aspect > 1 then
-            drawH = size / aspect
+local function drawRight(text, rightX, y, size, color)
+    text = tostring(text)
+    gfx.text(text, rightX - textW(text, size), y, size, color or 0xffffffff)
+end
+
+local function drawCentered(text, cx, y, size, color)
+    text = tostring(text)
+    gfx.text(text, cx - textW(text, size) * 0.5, y, size, color or 0xffffffff)
+end
+
+-- Word-wraps into at most maxLines lines; the last line is truncated if needed.
+local function wrapText(text, maxW, size, maxLines)
+    local lines, current = {}, ""
+    for word in string.gmatch(tostring(text), "%S+") do
+        local candidate = current == "" and word or (current .. " " .. word)
+        if textW(candidate, size) <= maxW or current == "" then
+            current = candidate
         else
-            drawW = size * aspect
+            lines[#lines + 1] = current
+            current = word
         end
-        gfx.sprite(texture, x + (size - drawW) * 0.5, y + (size - drawH) * 0.5,
-            drawW, drawH, 0xffffffff)
-    else
-        gfx.rrect(x + 1, y + 1, size - 2, size - 2, 3, definition.color)
-        local short = definition.short or "?"
-        local textSize = if size < 24 then 6 else 7
-        local tw, th = gfx.measure(short, textSize)
-        drawText(short, x + (size - tw) * 0.5, y + (size - th) * 0.5, textSize, 0xffffffff)
     end
+    if current ~= "" then lines[#lines + 1] = current end
+    if #lines > maxLines then
+        local rest = table.concat(lines, " ", maxLines)
+        for i = #lines, maxLines + 1, -1 do lines[i] = nil end
+        lines[maxLines] = (fitText(rest, maxW, size, size))
+    end
+    return lines
 end
 
-local function button(x, y, w, h, label, action, style, disabled)
-    local bg = style or 0x345b4aff
-    if disabled then bg = 0x303a37ff end
-    gfx.rrect(x, y + 2, w, h, 7, 0x07120f88)
-    gfx.rrect(x, y, w, h, 7, bg)
-    gfx.rrect(x + 1, y + 1, w - 2, 3, 3, 0xffffff22)
-    local size = if w < 68 then 8 else if w < 100 then 10 else 12
-    local tw, th = gfx.measure(label, size)
-    drawText(label, x + (w - tw) * 0.5, y + (h - th) * 0.5, size, if disabled then 0x9aa7a0ff else 0xf0f6eeff)
+local function commas(n)
+    local s = tostring(math.floor(n))
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+    if string.sub(out, 1, 1) == "," then out = string.sub(out, 2) end
+    return out
+end
+
+local function blockUI(x, y, w, h)
+    uiBlockers[#uiBlockers + 1] = { x = x, y = y, w = w, h = h }
+end
+
+local function panel(x, y, w, h, fill, border, noBlock)
+    gfx.rrect(x + 2, y + 4, w, h, 9, 0x050d0b66)
+    gfx.rrect(x, y, w, h, 9, border or PAL.border)
+    gfx.rrect(x + 1, y + 1, w - 2, h - 2, 8, fill or PAL.panel)
+    gfx.rrect(x + 4, y + 2, w - 8, 3, 2, 0xffffff12)
+    if not noBlock then blockUI(x, y, w, h) end
+end
+
+local function button(x, y, w, h, label, action, style, disabled, size)
+    local bg = style or PAL.btn
+    if disabled then bg = PAL.btnOff end
+    gfx.rrect(x, y + 2, w, h, 6, 0x050d0b88)
+    gfx.rrect(x, y, w, h, 6, bg)
+    gfx.rrect(x + 1, y + 1, w - 2, 3, 2, 0xffffff24)
+    if label and label ~= "" then
+        local labelSize = size or 11
+        local t, s = fitText(label, w - 10, labelSize, 9)
+        drawText(t, x + (w - textW(t, s)) * 0.5, y + (h - lineH(s)) * 0.5, s,
+            disabled and 0x8d9a93ff or 0xf2f7efff)
+    end
     if action then
         uiButtons[#uiButtons + 1] = { x = x, y = y, w = w, h = h, action = action, disabled = disabled == true }
     end
@@ -959,99 +1095,175 @@ local function hitButton(x, y)
     for i = #uiButtons, 1, -1 do
         local b = uiButtons[i]
         if x >= b.x and y >= b.y and x <= b.x + b.w and y <= b.y + b.h then
-            if not b.disabled then b.action() end
+            if not b.disabled then b.action() else sfx("error", { volume = 0.22, bus = "ui" }) end
             return true
         end
     end
     return false
 end
 
-local function drawBackdrop()
-    gfx.clear(0x0d1918ff)
-    for i = 0, 8 do
-        local shade = 20 + i * 3
-        gfx.rect(0, i * H / 9, W, H / 9 + 1, gfx.rgba(shade, shade + 15, shade + 12))
+local function insideBlocker(x, y)
+    for _, r in ipairs(uiBlockers) do
+        if x >= r.x and y >= r.y and x <= r.x + r.w and y <= r.y + r.h then return true end
     end
-    for i = 1, 24 do
-        local x = (i * 137 + 29) % math.max(W, 1)
-        local y = (i * 83 + 61) % math.max(H, 1)
-        gfx.circle(x, y, 1 + (i % 3), 0x9dd49b22)
+    return false
+end
+
+local function drawBuildingIcon(definition, x, y, size)
+    local texture = getBuildingTexture(definition.id, 0)
+    gfx.rrect(x, y, size, size, 5, 0x0f1f1aff)
+    gfx.rrect(x + 1, y + 1, size - 2, size - 2, 4, 0x1c3329ff)
+    local pad = math.max(2, size * 0.1)
+    local box = size - pad * 2
+    if texture then
+        local footprint = definition.size or { w = 1, h = 1 }
+        local fw, fh = footprint.w or 1, footprint.h or 1
+        local scale = box / math.max(fw, fh)
+        local dw, dh = fw * scale, fh * scale
+        gfx.sprite(texture, x + (size - dw) * 0.5, y + (size - dh) * 0.5, dw, dh, 0xffffffff)
+    else
+        gfx.rrect(x + pad, y + pad, box, box, 3, definition.color)
+        local short = definition.short or "?"
+        local s = size < 28 and 8 or 10
+        drawCentered(short, x + size * 0.5, y + (size - lineH(s)) * 0.5, s, 0xffffffff)
     end
 end
 
-local function drawMenu()
-    drawBackdrop()
-    -- Large decorative conveyor motif.
-    gfx.rrect(W * 0.58, H * 0.16, W * 0.34, H * 0.64, 18, 0x1b3830dd)
-    for i = 0, 5 do
-        local x = W * 0.62 + i * W * 0.047
-        gfx.rrect(x, H * 0.43, 31, 112, 7, 0x44645aff)
-        gfx.circle(x + 15, H * 0.47, 7, 0x9ab6a1ff)
-        gfx.line(x + 15, H * 0.58, x + 15, H * 0.68, 3, 0xc2a85cff)
+local function formatPower(value)
+    if value >= 1000000 then return string.format("%.2f MW", value / 1000000) end
+    if value >= 1000 then return string.format("%.2f kW", value / 1000) end
+    return string.format("%.0f W", value)
+end
+
+local function formatEnergy(value)
+    if value >= 1000000 then return string.format("%.2f MJ", value / 1000000) end
+    if value >= 1000 then return string.format("%.1f kJ", value / 1000) end
+    return string.format("%.0f J", value)
+end
+
+local function techName(id)
+    for _, tech in ipairs(TECH) do
+        if tech.id == id then return tech.name end
     end
-    gfx.circle(W * 0.77, H * 0.34, 35, 0xc78c4aff)
-    gfx.circle(W * 0.77, H * 0.34, 19, 0x233a31ff)
-    drawText("FACTORY", 48, H * 0.2, 28, 0xd3e8d2ff)
-    drawText("FRONTIER", 48, H * 0.28, 28, 0xf0c77aff)
-    drawText("BUILD A BETTER FLOW.", 51, H * 0.38, 12, 0xa9c5b2ff)
-    drawText("A little grass, a lot of machinery.", 51, H * 0.42, 10, 0x7e9b8aff)
-    local bw, bh = math.min(250, W * 0.34), 42
-    local x, y = 50, H * 0.53
-    button(x, y, bw, bh, "NEW FACTORY", function() newFactory() end, 0x477e5dff)
-    button(x, y + 52, bw, bh, "CONTINUE", function()
-        if not tryAutosave() then say("No autosave found yet.") end
-    end, 0x365a50ff, not storage.get("factory_autosave"))
-    button(x, y + 104, bw, bh, "LOAD NAMED SAVE", function()
-        refreshSlots()
-        selectedSave = 1
-        savePage = 1
-        savePurpose = "load"
-        returnScreen = "menu"
-        screen = "saves"
-        nameKeyboard = false
-    end, 0x365a50ff)
-    drawText("1000 x 1000 TILES  /  TOUCH + MOUSE  /  LUAU", 50, H - 31, 8, 0x6f9180ff)
+    return id or "research"
+end
+
+-- ============================================================================
+-- WORLD: terrain, decor, buildings, items, wires, cloud shadows
+-- ============================================================================
+local grassTints = {}
+for i = 0, 5 do
+    local d = i / 5
+    grassTints[i + 1] = (0xf6 - math.floor(d * 34)) * 16777216 + (0xff - math.floor(d * 20)) * 65536
+        + (0xf2 - math.floor(d * 40)) * 256 + 0xff
+end
+
+local latticeCache = {}
+local function lattice(ix, iy)
+    local key = ix * 4096 + iy
+    local v = latticeCache[key]
+    if not v then
+        v = (math.sin(ix * 127.1 + iy * 311.7) * 43758.5453) % 1
+        latticeCache[key] = v
+    end
+    return v
+end
+
+-- smooth value noise in [0,1]; scale = tiles per lattice cell
+local function valueNoise(gx, gy, scale)
+    local fx, fy = gx / scale, gy / scale
+    local ix, iy = math.floor(fx), math.floor(fy)
+    local tx, ty = fx - ix, fy - iy
+    tx, ty = tx * tx * (3 - 2 * tx), ty * ty * (3 - 2 * ty)
+    local a = lattice(ix, iy) * (1 - tx) + lattice(ix + 1, iy) * tx
+    local b = lattice(ix, iy + 1) * (1 - tx) + lattice(ix + 1, iy + 1) * tx
+    return a * (1 - ty) + b * ty
+end
+
+local function tileHash(gx, gy)
+    return (math.sin(gx * 12.9898 + gy * 78.233) * 43758.5453) % 1
 end
 
 local function drawGrassFallback(gx, gy, x, y)
     local n = math.abs(gx * 73856093 + gy * 19349663) % 4
     local colors = { 0x4b8053ff, 0x52895aff, 0x47794eff, 0x56875aff }
     gfx.rect(x, y, TILE + 1, TILE + 1, colors[n + 1])
-    if (gx * 7 + gy * 13) % 5 == 0 then
-        gfx.line(x + 3, y + 12, x + 6, y + 8, 1, 0x8bb66cff)
-        gfx.line(x + 6, y + 8, x + 9, y + 11, 1, 0x8bb66cff)
-    end
-    if (gx * 3 + gy * 11) % 7 == 0 then
-        gfx.circle(x + 11, y + 5, 1, 0xb0c47bff)
-    end
 end
 
-local function drawTerrain()
-    local halfW, halfH = W / camera.zoom * 0.5, H / camera.zoom * 0.5
-    local minX = math.max(0, math.floor((camera.x - halfW) / TILE) - 1)
-    local minY = math.max(0, math.floor((camera.y - halfH) / TILE) - 1)
-    local maxX = math.min(MAP_W - 1, math.floor((camera.x + halfW) / TILE) + 1)
-    local maxY = math.min(MAP_H - 1, math.floor((camera.y + halfH) / TILE) + 1)
+local tileVariant, tileTint = {}, {}
 
-    -- Group each grass texture into one consecutive run so the renderer can
-    -- batch large visible areas instead of switching textures every tile.
+-- Draws the grass for the world rectangle visible around (cx, cy) at the given zoom.
+local function drawTerrain(cx, cy, zoom)
+    local halfW, halfH = W / zoom * 0.5, H / zoom * 0.5
+    local minX = math.max(0, math.floor((cx - halfW) / TILE) - 1)
+    local minY = math.max(0, math.floor((cy - halfH) / TILE) - 1)
+    local maxX = math.min(MAP_W - 1, math.floor((cx + halfW) / TILE) + 1)
+    local maxY = math.min(MAP_H - 1, math.floor((cy + halfH) / TILE) + 1)
+    local cols = maxX - minX + 1
+    local patchy = zoom >= 0.5
+
+    -- pass 1: pick a variant and a gentle meadow tint per tile
+    local idx = 0
     for gy = minY, maxY do
         for gx = minX, maxX do
-            local n = math.abs(gx * 73856093 + gy * 19349663) % 4 + 1
-            if not grass[n] then
-                drawGrassFallback(gx, gy, gx * TILE, gy * TILE)
+            idx += 1
+            tileVariant[idx] = math.abs(gx * 73856093 + gy * 19349663) % 4 + 1
+            if patchy then
+                local n = valueNoise(gx, gy, 11) * 0.65 + valueNoise(gx, gy, 4) * 0.35
+                tileTint[idx] = grassTints[clamp(math.floor(n * 6) + 1, 1, 6)]
+            else
+                tileTint[idx] = grassTints[3]
             end
         end
     end
+    -- pass 2: one run per grass texture (lets the renderer batch each texture)
     for variant = 1, 4 do
         local texture = grass[variant]
-        if texture then
-            for gy = minY, maxY do
-                for gx = minX, maxX do
-                    local n = math.abs(gx * 73856093 + gy * 19349663) % 4 + 1
-                    if n == variant then
-                        gfx.sprite(texture, gx * TILE, gy * TILE, TILE, TILE, 0xf5fff0ff)
+        for gy = minY, maxY do
+            local row = (gy - minY) * cols
+            for gx = minX, maxX do
+                local i = row + (gx - minX) + 1
+                if tileVariant[i] == variant then
+                    if texture then
+                        gfx.sprite(texture, gx * TILE, gy * TILE, TILE, TILE, tileTint[i])
+                    else
+                        drawGrassFallback(gx, gy, gx * TILE, gy * TILE)
                     end
+                end
+            end
+        end
+    end
+    -- pass 3: sparse flowers, tufts and stones (skipped when zoomed far out)
+    if zoom >= 0.6 and #decorImages > 0 then
+        for gy = minY, maxY do
+            for gx = minX, maxX do
+                local h = tileHash(gx, gy)
+                if h < 0.075 and not atTile(gx, gy) then
+                    local image = decorImages[math.floor(h / 0.075 * #decorImages) % #decorImages + 1]
+                    if image then gfx.sprite(image, gx * TILE, gy * TILE, TILE, TILE, 0xffffffff) end
+                end
+            end
+        end
+    end
+end
+
+-- Cloud shadows live in WORLD space: each layer is a tileable shadow texture that is
+-- repeated across the map and slides with the wind, so panning or zooming the camera
+-- never drags the clouds along - only time moves them.
+local function drawCloudShadows(left, top, right, bottom)
+    local sun = solarFactor()
+    local strength = 0.14 + 0.86 * sun
+    for _, layer in ipairs(cloudLayers) do
+        if layer.image then
+            local size = layer.size
+            local ox = (layer.ox + clock * layer.vx) % size
+            local oy = (layer.oy + clock * layer.vy) % size
+            local x0 = math.floor((left - ox) / size) * size + ox
+            local y0 = math.floor((top - oy) / size) * size + oy
+            local tint = 0xffffff00 + math.floor(255 * clamp(layer.strength * strength, 0, 1))
+            for yy = y0, bottom, size do
+                for xx = x0, right, size do
+                    gfx.sprite(layer.image, xx, yy, size, size, tint)
                 end
             end
         end
@@ -1074,12 +1286,11 @@ local function drawPortMarkers(building)
             local dx, dy = directionDelta(port.side)
             local cx = (port.gx + 0.5) * TILE
             local cy = (port.gy + 0.5) * TILE
-            local edgeX = cx + dx * (TILE * 0.34)
-            local edgeY = cy + dy * (TILE * 0.34)
+            local edgeX = cx + dx * (TILE * 0.42)
+            local edgeY = cy + dy * (TILE * 0.42)
             local color = if port.role == "input" then 0x65d8caff else 0xffb36aff
-            gfx.line(cx, cy, edgeX, edgeY, 2, color)
-            gfx.circle(edgeX, edgeY, 4.2, 0x13231dff)
-            gfx.circle(edgeX, edgeY, 2.7, color)
+            gfx.circle(edgeX, edgeY, 2.3, 0x13231dd0)
+            gfx.circle(edgeX, edgeY, 1.45, color)
         end
     end
 end
@@ -1094,12 +1305,23 @@ local function drawWireNetwork()
             local bx, by = buildingCenter(b)
             local utilization = (wire.lastW or 0) / math.max(1, wire.maxW or 1800)
             local cableColor = if utilization >= 0.90 then 0xff8a68ff elseif utilization >= 0.65 then 0xf0cb70ff else 0x7fd9b8ff
-            gfx.line(ax, ay, bx, by, 4, 0x17231fff)
-            gfx.line(ax, ay, bx, by, 2.5, cableColor)
-            gfx.circle(ax, ay, 3.5, cableColor)
-            gfx.circle(bx, by, 3.5, cableColor)
+            gfx.line(ax + 1, ay + 3, bx + 1, by + 3, 3, 0x0a14106a)
+            gfx.line(ax, ay, bx, by, 3, 0x17231fff)
+            gfx.line(ax, ay, bx, by, 1.6, cableColor)
+            for _, p in ipairs({ { ax, ay }, { bx, by } }) do
+                gfx.circle(p[1], p[2], 4.2, 0x17231fff)
+                gfx.circle(p[1], p[2], 2.8, cableColor)
+                gfx.circle(p[1] - 0.8, p[2] - 0.8, 0.9, 0xffffffaa)
+            end
         end
     end
+end
+
+local function drawBuildingShadow(b)
+    local d = def(b.type)
+    if d.machine == "belt" or d.machine == "pipe" then return end
+    local width, height = footprintSize(b.type, b.dir)
+    gfx.rrect(b.gx * TILE + 3, b.gy * TILE + 4, width * TILE, height * TILE, 3, 0x07140e55)
 end
 
 local function drawBuilding(b)
@@ -1109,95 +1331,110 @@ local function drawBuilding(b)
     local d = def(b.type)
     local machine = d.machine
     local texture = getBuildingTexture(b.type, b.dir)
+    local power = d.power or {}
+    local ratio = if (power.demandW or 0) > 0 then (b.powerRatio or 0) else 1
+    local detailed = camera.zoom > 0.5
+
     if texture then
         gfx.sprite(texture, x, y, pixelW, pixelH, 0xffffffff)
     else
+        -- procedural fallback art (used only when a texture file is missing)
         gfx.rrect(x + 2, y + 4, pixelW - 4, pixelH - 4, 6, 0x13251d99)
         gfx.rrect(x + 2, y + 1, pixelW - 4, pixelH - 4, 6, d.color)
         gfx.rrect(x + 5, y + 4, pixelW - 10, 5, 2, 0xffffff38)
-        gfx.rrect(x + 5, y + 12, pixelW - 10, math.max(5, pixelH - 18), 4, 0x17272299)
-
         local cx, cy = x + pixelW * 0.5, y + pixelH * 0.5
-        if machine == "belt" then
-            local dx, dy = directionVector(b.dir)
-            local len = math.min(pixelW, pixelH) * 0.30
-            gfx.line(cx - dx * len, cy - dy * len, cx + dx * len, cy + dy * len, 3, 0xaac2b8ff)
-            local px, py = -dy, dx
-            gfx.line(cx + dx * len, cy + dy * len, cx + dx * (len - 6) + px * 5, cy + dy * (len - 6) + py * 5, 2, 0xe9eee4ff)
-            gfx.line(cx + dx * len, cy + dy * len, cx + dx * (len - 6) - px * 5, cy + dy * (len - 6) - py * 5, 2, 0xe9eee4ff)
-        elseif machine == "pipe" then
-            gfx.line(x + 4, cy, x + pixelW - 4, cy, 7, 0x415c5aff)
-            gfx.line(cx, y + 4, cx, y + pixelH - 4, 7, 0x415c5aff)
-            gfx.circle(cx, cy, 5, 0xa7b9aaff)
-        elseif machine == "splitter" then
-            gfx.circle(cx, cy, 7, 0xe5c76cff)
-            for _, sourcePort in ipairs(d.ports or {}) do
-                if sourcePort.role == "output" then
-                    local port = orientedPort(b, sourcePort)
-                    local dx, dy = directionDelta(port.side)
-                    gfx.line(cx, cy, cx + dx * 13, cy + dy * 13, 3, 0xe5c76cff)
-                end
-            end
-        elseif machine == "producer" then
-            gfx.circle(cx, cy, math.min(pixelW, pixelH) * 0.23, 0x9eb78aff)
-            gfx.circle(cx, cy, math.min(pixelW, pixelH) * 0.09, 0x263a2eff)
-            gfx.line(cx, y + 5, cx, cy - 7, 3, 0xe0c47aff)
-        elseif machine == "generator" then
-            gfx.rrect(cx - 13, cy - 11, 26, 22, 4, 0x513d32ff)
-            gfx.circle(cx, cy, 7, 0xf0c078ff)
-            gfx.circle(cx, cy, 3, 0x583a27ff)
-            gfx.line(cx - 16, cy + 14, cx + 16, cy + 14, 3, 0xdbc09aff)
-        elseif machine == "solar" then
-            for row = 0, 1 do
-                for col = 0, 2 do
-                    gfx.rrect(x + 5 + col * (pixelW - 14) / 3, y + 7 + row * (pixelH - 17) / 2,
-                        (pixelW - 19) / 3, (pixelH - 19) / 2, 2, 0x386d91ff)
-                end
-            end
-            gfx.line(cx, y + 4, cx, y + pixelH - 4, 2, 0xe4d58eff)
-        elseif machine == "battery" then
-            gfx.rrect(cx - 13, cy - 10, 26, 20, 4, 0x4a7770ff)
-            gfx.rect(cx - 4, cy - 14, 8, 4, 0xb3c9baff)
-            local capacity = def(b.type).power.storageJ or 1
-            local charge = clamp((b.energyJ or 0) / capacity, 0, 1)
-            gfx.rect(cx - 9, cy - 5, 18 * charge, 10, 0x91dfb4ff)
-        elseif machine == "recipe" then
-            gfx.circle(cx, cy, math.min(pixelW, pixelH) * 0.22, 0x9bb4baff)
-            gfx.circle(cx, cy, math.min(pixelW, pixelH) * 0.09, 0x263e50ff)
-            gfx.ring(cx, cy, math.min(pixelW, pixelH) * 0.31, 2, 0xd4e4e9bb)
-        elseif machine == "seller" then
-            drawText("$", cx - 5, cy - 10, 19, 0xa9e2b8ff)
-        elseif machine == "lab" then
-            gfx.circle(cx, cy, math.min(pixelW, pixelH) * 0.23, 0x9a88c5ff)
-            gfx.ring(cx, cy, math.min(pixelW, pixelH) * 0.34, 1, 0xd4cbf5ff)
-            gfx.circle(cx, cy, math.min(pixelW, pixelH) * 0.09, 0x3d3658ff)
-        elseif machine == "router" then
-            for row = 1, 4 do
-                local yy = y + (row - 0.5) * (pixelH / 4)
-                gfx.line(x + 7, yy, x + pixelW - 7, yy, 2, 0xd6c98aff)
-                gfx.circle(x + pixelW - 9, yy, 2.4, 0xffd18aff)
-            end
+        gfx.circle(cx, cy, math.min(pixelW, pixelH) * 0.22, 0x9bb4baff)
+        if camera.zoom > 0.62 then
+            drawText(d.short, x + 5, y + pixelH - 12, if pixelW >= 90 then 8 else 6, 0xf0f6ecdd)
         end
     end
 
-    if not texture and camera.zoom > 0.62 then
-        local labelSize = if pixelW >= 90 then 8 else 6
-        drawText(d.short, x + 5, y + pixelH - 12, labelSize, 0xf0f6ecdd)
+    -- live details drawn over the sprite
+    if machine == "belt" and detailed and ratio > 0 then
+        -- moving slats: they scroll along the belt direction at the real item speed
+        local dx, dy = directionVector(b.dir)
+        local phase = (b.anim or 0) % 5
+        local slat = if b.type == "fast_belt" then 0x6fd3e255 else 0x9fb6b24a
+        for k = 0, 3 do
+            local t = k * 5 + phase
+            if t > 0.5 and t < TILE - 0.5 then
+                local along = if (dx > 0 or dy > 0) then t else (TILE - t)
+                if dx ~= 0 then
+                    gfx.line(x + along, y + 4, x + along, y + TILE - 4, 1, slat)
+                else
+                    gfx.line(x + 4, y + along, x + TILE - 4, y + along, 1, slat)
+                end
+            end
+        end
+    elseif machine == "battery" then
+        local capacity = power.storageJ or 1
+        local charge = clamp((b.energyJ or 0) / capacity, 0, 1)
+        local fill = if charge > 0.5 then 0x7fe3a8ff elseif charge > 0.2 then 0xf2c76aff else 0xff8a68ff
+        local g = d.gauge or { x = 7, y = 12, w = pixelW - 14, h = 10 }
+        if charge > 0.01 then
+            gfx.rect(x + g.x, y + g.y, g.w * charge, g.h, fill)
+            gfx.rect(x + g.x, y + g.y, g.w * charge, 2, 0xffffff55)
+        end
+    elseif machine == "generator" and detailed then
+        for i = 0, 2 do
+            local ph = (clock * 0.32 + i / 3) % 1
+            local sx = x + pixelW * 0.5 + math.sin(clock * 0.9 + i * 2.1) * 3 * ph
+            local sy = y + pixelH * 0.4 - ph * pixelH * 0.8
+            gfx.circle(sx, sy, 2.5 + ph * 5.5, withAlpha(0xf4f7f2ff, (1 - ph) * 0.34))
+        end
+    elseif machine == "recipe" and (b.timer or 0) > 0 and ratio > 0.1 and detailed
+        and (b.type == "smelter" or b.type == "foundry") then
+        local pulse = 0.55 + 0.45 * math.sin(clock * 9 + b.id)
+        gfx.circle(x + pixelW * 0.5, y + pixelH * 0.5, math.min(pixelW, pixelH) * 0.42,
+            withAlpha(0xffa43aff, 0.16 + 0.12 * pulse))
     end
 
-    local power = d.power or {}
+    -- unpowered machines look dim; fully dead ones are clearly "off"
+    if ratio < 0.99 and (power.demandW or 0) > 0 then
+        gfx.rect(x, y, pixelW, pixelH, withAlpha(0x0a1410ff, (1 - ratio) * 0.5))
+    end
+
     if (power.demandW or 0) > 0 or power.generateW or power.storageJ then
-        local statusColor = if (power.demandW or 0) > 0 and (b.powerRatio or 0) < 0.99 then 0xff805fff else 0x83dfb2ff
-        gfx.circle(x + pixelW - 5, y + 5, 3.2, 0x142018ff)
-        gfx.circle(x + pixelW - 5, y + 5, 2.1, statusColor)
+        local statusColor = if (power.demandW or 0) > 0 and ratio < 0.99 then 0xff805fff else 0x83dfb2ff
+        gfx.circle(x + pixelW - 4, y + 4, 3.1, 0x142018ff)
+        gfx.circle(x + pixelW - 4, y + 4, 2.0, statusColor)
     end
     if selectedBuilding == b.id or currentTool == "wire" then drawPortMarkers(b) end
 
     if selectedBuilding == b.id then
-        gfx.line(x + 1, y + 1, x + pixelW - 1, y + 1, 2, 0xffe49aff)
-        gfx.line(x + 1, y + pixelH - 1, x + pixelW - 1, y + pixelH - 1, 2, 0xffe49aff)
-        gfx.line(x + 1, y + 1, x + 1, y + pixelH - 1, 2, 0xffe49aff)
-        gfx.line(x + pixelW - 1, y + 1, x + pixelW - 1, y + pixelH - 1, 2, 0xffe49aff)
+        local pulse = 0.65 + 0.35 * math.sin(clock * 5)
+        local c = withAlpha(0xffe49aff, pulse)
+        gfx.line(x + 1, y + 1, x + pixelW - 1, y + 1, 2, c)
+        gfx.line(x + 1, y + pixelH - 1, x + pixelW - 1, y + pixelH - 1, 2, c)
+        gfx.line(x + 1, y + 1, x + 1, y + pixelH - 1, 2, c)
+        gfx.line(x + pixelW - 1, y + 1, x + pixelW - 1, y + pixelH - 1, 2, c)
+    end
+end
+
+local function drawItemShape(kind, x, y)
+    gfx.circle(x + 1, y + 2, 4, 0x07140e55)
+    if kind == "ore" then
+        gfx.circle(x - 1.2, y + 0.6, 3.1, 0x6a4a2cff)
+        gfx.circle(x + 1.6, y - 0.4, 3.0, 0x6a4a2cff)
+        gfx.circle(x - 1.2, y + 0.3, 2.3, 0xc78b4aff)
+        gfx.circle(x + 1.6, y - 0.7, 2.2, 0xd9a05fff)
+        gfx.circle(x - 0.4, y - 1.2, 0.9, 0xffe0aa99)
+    elseif kind == "plate" then
+        gfx.rrect(x - 4.5, y - 3, 9, 6, 1.5, 0x4a5658ff)
+        gfx.rrect(x - 3.8, y - 2.4, 7.6, 4.8, 1, 0xc3cfcdff)
+        gfx.rect(x - 3, y - 2, 6, 1, 0xffffffaa)
+    elseif kind == "gear" then
+        gfx.circle(x, y, 4.2, 0x6b4f1fff)
+        gfx.circle(x, y, 3.2, 0xf0c04aff)
+        gfx.circle(x, y, 1.3, 0x6b4f1fff)
+        gfx.ring(x, y, 3.8, 1, 0xffe08a99)
+    elseif kind == "slag" then
+        gfx.circle(x, y, 3.6, 0x2e2a28ff)
+        gfx.circle(x - 0.6, y - 0.6, 2.6, 0x77706cff)
+        gfx.circle(x - 1.2, y - 1.2, 0.9, 0xb0a8a2aa)
+    else
+        gfx.circle(x, y, 3.6, 0x6d4d1aff)
+        gfx.circle(x, y, 2.6, 0xe2bd55ff)
     end
 end
 
@@ -1206,71 +1443,206 @@ local function drawItems()
         local dx, dy = directionVector(item.dir)
         local x = (item.gx + 0.5 + dx * item.progress) * TILE
         local y = (item.gy + 0.5 + dy * item.progress) * TILE
-        local color = if item.kind == "ore" then 0xc78b4aff elseif item.kind == "plate" then 0xb9c5c2ff elseif item.kind == "slag" then 0x716b68ff else 0xe2bd55ff
-        gfx.rrect(x - 5, y - 5, 10, 10, 3, 0x142018ff)
-        gfx.rrect(x - 4, y - 4, 8, 8, 2, color)
-        gfx.circle(x - 1, y - 2, 1, 0xffffff88)
+        drawItemShape(item.kind, x, y)
     end
 end
 
-local function drawCloudAndBloom()
-    if not shaderClouds then return end
-    gfx.use_shader(shaderClouds)
-    gfx.rect(camera.x - W / camera.zoom * 0.5, camera.y - H / camera.zoom * 0.5, W / camera.zoom, H / camera.zoom, 0xffffffff)
-    gfx.use_shader()
+-- The tapped tile sits at the middle of the footprint, so big buildings land where you tap.
+local function pendingOrigin(tx, ty)
+    local w, h = footprintSize(selectedBuild, buildRotation)
+    return tx - math.floor((w - 1) / 2), ty - math.floor((h - 1) / 2), w, h
+end
+
+local function confirmPlacement()
+    if not (pendingPlace and selectedBuild) then return end
+    local gx, gy = pendingOrigin(pendingPlace.tx, pendingPlace.ty)
+    if placeBuilding(selectedBuild, gx, gy) then pendingPlace = nil end
+end
+
+local function drawPlacementGhost()
+    if not (currentTool == "build" and selectedBuild and countInventory(selectedBuild) > 0) then return end
+    local gx, gy, ghostWidth, ghostHeight
+    local previewing = pendingPlace ~= nil
+    if previewing then
+        gx, gy, ghostWidth, ghostHeight = pendingOrigin(pendingPlace.tx, pendingPlace.ty)
+    elseif gesture and not gesture.moved then
+        local px, py = worldPoint(gesture.lastX, gesture.lastY)
+        gx, gy, ghostWidth, ghostHeight = pendingOrigin(math.floor(px / TILE), math.floor(py / TILE))
+    else
+        return
+    end
+    local valid = canPlaceBuilding(selectedBuild, gx, gy, buildRotation)
+    local fillA = previewing and 0x50 or 0x30
+    local ghostColor = (valid and 0x79dca100 or 0xe75d5d00) + fillA
+    local pulse = previewing and (0.7 + 0.3 * math.sin(clock * 6)) or 0.6
+    local edge = withAlpha(valid and 0xa9f2b8ff or 0xff8a82ff, pulse)
+    local previewTexture = getBuildingTexture(selectedBuild, buildRotation)
+    if previewTexture then
+        gfx.sprite(previewTexture, gx * TILE, gy * TILE, ghostWidth * TILE, ghostHeight * TILE, previewing and 0xe8ffffff or 0xa0ffffff)
+    end
+    gfx.rrect(gx * TILE, gy * TILE, ghostWidth * TILE, ghostHeight * TILE, 3, ghostColor)
+    local x0, y0, x1, y1 = gx * TILE, gy * TILE, (gx + ghostWidth) * TILE, (gy + ghostHeight) * TILE
+    local lw = previewing and 2 or 1.2
+    gfx.line(x0, y0, x1, y0, lw, edge)
+    gfx.line(x0, y1, x1, y1, lw, edge)
+    gfx.line(x0, y0, x0, y1, lw, edge)
+    gfx.line(x1, y0, x1, y1, lw, edge)
+    if camera.zoom > 0.45 then
+        drawPortMarkers({ type = selectedBuild, gx = gx, gy = gy, dir = buildRotation })
+    end
 end
 
 local function drawGameWorld()
     gfx.camera(camera.x, camera.y, camera.zoom)
-    drawTerrain()
-    drawCloudAndBloom()
-    drawWireNetwork()
+    local halfW, halfH = W / camera.zoom * 0.5, H / camera.zoom * 0.5
+    local left, top = camera.x - halfW, camera.y - halfH
+    drawTerrain(camera.x, camera.y, camera.zoom)
+    for _, b in ipairs(buildings) do drawBuildingShadow(b) end
     for _, b in ipairs(buildings) do drawBuilding(b) end
+    drawWireNetwork()
     drawItems()
-    if currentTool == "build" and selectedBuild and countInventory(selectedBuild) > 0 then
-        local pointerX = gesture and gesture.lastX or W * 0.5
-        local pointerY = gesture and gesture.lastY or H * 0.5
-        local px, py = worldPoint(pointerX, pointerY)
-        local gx, gy = math.floor(px / TILE), math.floor(py / TILE)
-        local valid = canPlaceBuilding(selectedBuild, gx, gy, buildRotation)
-        local ghostWidth, ghostHeight = footprintSize(selectedBuild, buildRotation)
-        local ghostColor = valid and 0x79dca15a or 0xe75d5d66
-        local previewTexture = getBuildingTexture(selectedBuild, buildRotation)
-        if previewTexture then
-            gfx.sprite(previewTexture, gx * TILE, gy * TILE, ghostWidth * TILE, ghostHeight * TILE, 0xc8ffffff)
-            gfx.rrect(gx * TILE + 1, gy * TILE + 1, ghostWidth * TILE - 2, ghostHeight * TILE - 2, 4, ghostColor)
-        else
-            gfx.rrect(gx * TILE + 2, gy * TILE + 2, ghostWidth * TILE - 4, ghostHeight * TILE - 4, 5, ghostColor)
-        end
-        if camera.zoom > 0.45 then
-            drawPortMarkers({ type = selectedBuild, gx = gx, gy = gy, dir = buildRotation })
-        end
-    end
+    drawPlacementGhost()
     if wireStart then
         for _, b in ipairs(buildings) do
             if b.id == wireStart then
                 local wx, wy = buildingCenter(b)
-                gfx.circle(wx, wy, 13, 0xffe18a66)
+                gfx.ring(wx, wy, 11 + math.sin(clock * 6) * 1.5, 2, 0xffe18acc)
             end
         end
     end
+    drawCloudShadows(left, top, camera.x + halfW, camera.y + halfH)
     gfx.camera_reset()
+    -- night: a cool tint over the whole view that deepens as the sun sets
+    local night = clamp(1 - solarFactor() * 1.25, 0, 1)
+    if night > 0.02 then gfx.rect(0, 0, W, H, withAlpha(0x0b1730ff, night * 0.36)) end
 end
 
+-- ============================================================================
+-- HUD
+-- ============================================================================
 local function drawTopHud()
-    gfx.rect(0, 0, W, 42, 0x12241ff2)
-    gfx.rect(0, 41, W, 2, 0x8cb58c88)
-    drawText("FACTORY FRONTIER", 12, 8, 12, 0xd5ead5ff)
-    drawText("$ " .. tostring(math.floor(money)), W * 0.42, 8, 14, 0xffd78aff)
-    drawText("RP " .. tostring(math.floor(rp)), W * 0.60, 9, 13, 0xb8b0f4ff)
-    drawText("GRID " .. math.floor(powerSummary.servedW) .. "/" .. math.floor(powerSummary.demandW) .. " W", W * 0.73, 8, 8, 0x9edbd0ff)
-    if currentTool == "build" then
-        drawText("PLACE " .. sizeLabel(def(selectedBuild), buildRotation) .. " / " .. ({ "E", "S", "W", "N" })[buildRotation + 1],
-            12, 29, 6, 0x9dc5a9ff)
+    blockUI(0, 0, UI.w, HUD_H + 2)
+    gfx.rect(0, 0, UI.w, HUD_H, 0x0f201bf6)
+    gfx.rect(0, HUD_H, UI.w, 2, 0x050d0b55)
+    gfx.rect(0, HUD_H - 1, UI.w, 1, 0x4c7a63ff)
+
+    local pills = {}
+    local function pill(w, draw) pills[#pills + 1] = { w = w, draw = draw } end
+
+    local moneyText = "$ " .. commas(money)
+    pill(textW(moneyText, 13) + 18, function(x)
+        drawText(moneyText, x + 9, 9, 13, PAL.gold)
+    end)
+    local rpText = "RP " .. commas(rp)
+    pill(textW(rpText, 13) + 18, function(x)
+        drawText(rpText, x + 9, 9, 13, PAL.purple)
+    end)
+    local served, demand, gen = powerSummary.servedW, powerSummary.demandW, powerSummary.generationW
+    local gridText = formatPower(served) .. " / " .. formatPower(demand)
+    pill(textW("GRID", 9) + textW(gridText, 10) + 70, function(x)
+        local ratio = if demand > 0 then clamp(served / demand, 0, 1) else (gen > 0 and 1 or 0)
+        local color = if demand <= 0 then PAL.dim elseif ratio >= 0.99 then PAL.good elseif ratio > 0.6 then PAL.warn else PAL.bad
+        drawText("GRID", x + 9, 11, 9, PAL.muted)
+        drawText(gridText, x + 15 + textW("GRID", 9), 10, 10, PAL.text)
+        local bx = x + 15 + textW("GRID", 9) + textW(gridText, 10) + 8
+        gfx.rrect(bx, 13, 40, 7, 3, 0x0b1713ff)
+        if ratio > 0 then gfx.rrect(bx, 13, math.max(4, 40 * ratio), 7, 3, color) end
+    end)
+    local sun = solarFactor()
+    local sunText = math.floor(sun * 100) .. "%"
+    pill(textW(sunText, 10) + 36, function(x)
+        local isDay = sun > 0.3
+        gfx.circle(x + 15, 17, 6, isDay and 0xf6d36aff or 0xc9d6f2ff)
+        if not isDay then gfx.circle(x + 17.5, 15.5, 5, 0x1b362eff) end
+        drawText(sunText, x + 26, 11, 10, PAL.text)
+    end)
+
+    local gap, total = 8, 0
+    for _, p in ipairs(pills) do total += p.w + gap end
+    local title = "FACTORY FRONTIER"
+    local titleW = textW(title, 12)
+    local showTitle = UI.w - 20 - total >= titleW + 18
+    local x = 10
+    if showTitle then
+        drawText(title, x, 11, 12, 0xd7ebd4ff)
+        x += titleW + 18
+    end
+    for _, p in ipairs(pills) do
+        gfx.rrect(x, 6, p.w, 22, 6, 0x1c382fff)
+        gfx.rect(x + 3, 6, p.w - 6, 1, 0xffffff18)
+        p.draw(x)
+        x += p.w + gap
     end
 end
 
-local function drawToolDrawer()
+local function drawBottomTools()
+    local labels = {
+        { "BUILD", "build" }, { "DELETE", "delete" }, { "WIRE", "wire" },
+        { "EDIT", "edit" }, { "INSPECT", "inspect" }, { "GRID", "power" },
+        { "SHOP", "shop" }, { "RESEARCH", "research" }, { "SAVES", "saves" }, { "MENU", "menu" },
+    }
+    local top = UI.h - BAR_H
+    blockUI(0, top - 2, UI.w, BAR_H + 2)
+    gfx.rect(0, top, UI.w, BAR_H, 0x0f201bf6)
+    gfx.rect(0, top, UI.w, 1, 0x4c7a63ff)
+    local margin, gap = 8, 4
+    local bw = (UI.w - margin * 2 - gap * (#labels - 1)) / #labels
+    local y, h = top + 6, BAR_H - 12
+    for i, entry in ipairs(labels) do
+        local actionName = entry[2]
+        local x = margin + (i - 1) * (bw + gap)
+        local isTool = actionName == currentTool
+        button(x, y, bw, h, entry[1], function()
+            sfx("ui_click", { volume = 0.3, bus = "ui" })
+            if actionName == "power" then
+                returnScreen = "game"
+                screen = "power"
+            elseif actionName == "shop" then
+                shopPage = 1
+                screen = "shop"
+            elseif actionName == "research" then
+                researchPage = 1
+                screen = "research"
+            elseif actionName == "saves" then
+                refreshSlots()
+                returnScreen = "game"
+                savePurpose = "save"
+                saveName = "Factory " .. tostring(#slots + 1)
+                selectedSave = 1
+                savePage = 1
+                nameKeyboard = true
+                shiftFlip = false
+                screen = "saves"
+            elseif actionName == "menu" then
+                saveFactory("Autosave", true)
+                screen = "menu"
+            else
+                currentTool = actionName
+                selectedBuilding = nil
+                pendingPlace = nil
+                wireStart = nil
+                moveBuildingId = nil
+                if actionName == "build" then
+                    buildInventoryPage = 1
+                    for _, d in ipairs(BUILDINGS) do
+                        if isUnlocked(d) and countInventory(d.id) > 0 then selectedBuild = d.id break end
+                    end
+                end
+            end
+        end, isTool and PAL.btnOn or 0x2d493eff, false, 10)
+    end
+end
+
+local function drawZoomControls()
+    local y = UI.h - BAR_H - 8 - 28
+    local x = UI.w - 8 - (34 + 34 + 42 + 8)
+    button(x, y, 34, 28, "-", function() camera.zoom = math.max(0.35, camera.zoom / 1.18); clampCamera() end, 0x3d6050ff, false, 14)
+    button(x + 38, y, 34, 28, "+", function() camera.zoom = math.min(2.6, camera.zoom * 1.18); clampCamera() end, 0x3d6050ff, false, 14)
+    button(x + 76, y, 42, 28, "1:1", function() camera.zoom = 1; clampCamera() end, 0x34544aff, false, 10)
+    return y
+end
+
+local function drawToolDrawer(hintTop)
     if currentTool ~= "build" then return end
     local owned = {}
     for _, definition in ipairs(BUILDINGS) do
@@ -1278,43 +1650,59 @@ local function drawToolDrawer()
             owned[#owned + 1] = definition
         end
     end
-    local perPage = 6
+    local x, y, w = 8, HUD_H + 8, 204
+    local rowH, header, footer = 32, 26, 62
+    local avail = hintTop - 6 - y
+    local perPage = clamp(math.floor((avail - header - footer) / rowH), 1, 6)
     local pageCount = math.max(1, math.ceil(#owned / perPage))
     buildInventoryPage = clamp(buildInventoryPage, 1, pageCount)
-    local x, y, w, h = 10, 52, 184, 250
-    panel(x, y, w, h, 0x172922f2)
-    drawText("BUILD INVENTORY", x + 12, y + 10, 9, 0xe3eedfff)
+    local rows = math.max(#owned == 0 and 2 or 0, math.min(perPage, #owned - (buildInventoryPage - 1) * perPage))
+    local h = header + rows * rowH + footer
+    panel(x, y, w, h)
+    drawText("BUILD INVENTORY", x + 12, y + 9, 10, PAL.text)
+    button(x + w - 62, y + 4, 54, 18, "QUICK", function()
+        quickPlace = not quickPlace
+        pendingPlace = nil
+        say(quickPlace and "Quick place ON: one tap places the building." or "Quick place OFF: tap to preview, tap again to place.")
+    end, quickPlace and 0x6a9460ff or 0x2c4a3fff, false, 9)
     if #owned == 0 then
-        drawText("EMPTY SITE", x + 12, y + 45, 9, 0xf0d99eff)
-        drawText("Open SHOP to buy your first", x + 12, y + 63, 7, 0xa9c3b1ff)
-        drawText("generator and building parts.", x + 12, y + 75, 7, 0xa9c3b1ff)
+        drawText("Empty site", x + 12, y + header + 6, 11, PAL.gold)
+        drawFit("Open SHOP to buy your first", x + 12, y + header + 24, w - 24, 10, PAL.muted, 9)
+        drawFit("generator and machines.", x + 12, y + header + 37, w - 24, 10, PAL.muted, 9)
     end
     local first = (buildInventoryPage - 1) * perPage + 1
-    local shown = 0
     for index = first, math.min(#owned, first + perPage - 1) do
         local definition = owned[index]
-        shown += 1
         local buildingID, buildingName = definition.id, definition.name
-        local by = y + 29 + (shown - 1) * 26
+        local by = y + header + (index - first) * rowH
         local active = selectedBuild == buildingID
-        local label = buildingName .. "  " .. sizeLabel(definition, buildRotation) .. "  x" .. countInventory(buildingID)
-        button(x + 8, by, w - 16, 22, "", function()
+        button(x + 6, by, w - 12, rowH - 4, "", function()
             selectedBuild = buildingID
             selectedBuilding = nil
             say(buildingName .. " selected (" .. sizeLabel(definition, buildRotation) .. ")")
-        end, active and 0x597e58ff or 0x304b42ff)
-        drawBuildingIcon(definition, x + 11, by + 2, 18)
-        drawText(label, x + 34, by + 7, 6, 0xf0f6eeff)
+        end, active and 0x5c8559ff or 0x2c4a3fff)
+        drawBuildingIcon(definition, x + 10, by + 2, 24)
+        local countText = "x" .. countInventory(buildingID)
+        drawRight(countText, x + w - 14, by + 4, 11, PAL.gold)
+        local nameMax = w - 12 - 38 - textW(countText, 11) - 16
+        drawFit(buildingName, x + 40, by + 3, nameMax, 11, 0xf2f7efff, 9)
+        drawText(sizeLabel(definition, buildRotation) .. "  " .. portCount(definition, "input") .. " in / "
+            .. portCount(definition, "output") .. " out", x + 40, by + 16, 9, PAL.muted)
     end
-    if shown == 0 and #owned > 0 then drawText("No unlocked stock.", x + 12, y + 47, 8, 0xa5b8aaff) end
-    button(x + 8, y + 190, 93, 25, "ROTATE >", function()
+    local cy = y + header + rows * rowH + 2
+    button(x + 6, cy, 106, 26, "ROTATE", function()
         buildRotation = (buildRotation + 1) % 4
-        say("Build rotation: " .. ({ "East", "South", "West", "North" })[buildRotation + 1]
+        say("Facing " .. ({ "East", "South", "West", "North" })[buildRotation + 1]
             .. " / " .. sizeLabel(def(selectedBuild), buildRotation))
-    end, 0x536c57ff)
-    button(x + 106, y + 190, 31, 25, "<", function() buildInventoryPage = math.max(1, buildInventoryPage - 1) end, 0x304b42ff, buildInventoryPage <= 1)
-    button(x + 142, y + 190, 31, 25, ">", function() buildInventoryPage = math.min(pageCount, buildInventoryPage + 1) end, 0x304b42ff, buildInventoryPage >= pageCount)
-    drawText("PAGE " .. buildInventoryPage .. "/" .. pageCount .. "   PORTS: IN / OUT", x + 11, y + 224, 6, 0x9bb5a4ff)
+    end, 0x58705aff)
+    button(x + 118, cy, 38, 26, "<", function() buildInventoryPage = math.max(1, buildInventoryPage - 1) end, PAL.btn, buildInventoryPage <= 1)
+    button(x + 160, cy, 38, 26, ">", function() buildInventoryPage = math.min(pageCount, buildInventoryPage + 1) end, PAL.btn, buildInventoryPage >= pageCount)
+    drawText("Page " .. buildInventoryPage .. "/" .. pageCount, x + 12, cy + 32, 9, PAL.muted)
+    gfx.circle(x + 92, cy + 37, 3, 0x65d8caff)
+    drawText("in", x + 98, cy + 32, 9, PAL.muted)
+    gfx.circle(x + 126, cy + 37, 3, 0xffb36aff)
+    drawText("out", x + 132, cy + 32, 9, PAL.muted)
+    drawText(({ "E", "S", "W", "N" })[buildRotation + 1], x + w - 24, cy + 32, 9, PAL.gold)
 end
 
 local function findSelected()
@@ -1329,7 +1717,7 @@ local function rotateSelected(amount)
     if not b then return end
     local nextDirection = (b.dir + amount) % 4
     local valid = canPlaceBuilding(b.type, b.gx, b.gy, nextDirection, b.id)
-    if not valid then say("Cannot rotate: the new footprint is blocked.") return end
+    if not valid then say("Cannot rotate: the new footprint is blocked.", "error") return end
     b.dir = nextDirection
     rebuildLookup()
     say("Direction: " .. ({ "East", "South", "West", "North" })[b.dir + 1]
@@ -1339,396 +1727,652 @@ end
 local function upgradeSelected()
     local b = findSelected()
     if not b then return end
-    if b.level >= 3 then say("Maximum upgrade level reached.") return end
+    if b.level >= 3 then say("Maximum upgrade level reached.", "error") return end
     local cost = math.floor(def(b.type).cost * (0.62 + b.level * 0.48))
-    if money < cost then say("Not enough Money.") return end
+    if money < cost then say("Not enough Money.", "error") return end
     money -= cost
     b.level += 1
-    say(def(b.type).name .. " upgraded to level " .. b.level)
+    sfx("upgrade", { volume = 0.5 })
+    say(def(b.type).name .. " upgraded to level " .. b.level, "quiet")
 end
 
-local function drawInspector()
+local function drawInspector(zoomTop)
     local b = findSelected()
-    if not b or currentTool ~= "inspect" and currentTool ~= "edit" then return end
-    local x, y, w, h = W - 238, 52, 228, 278
+    if not b or (currentTool ~= "inspect" and currentTool ~= "edit") then return end
     local definition = def(b.type)
-    panel(x, y, w, h, 0x172922f5)
-    drawText(currentTool == "edit" and "EDIT BUILDING" or "INSPECTOR", x + 12, y + 9, 9, 0xe3eedfff)
-    drawText(definition.name, x + 12, y + 27, 11, 0xf1d59bff)
-    drawText("Tile " .. b.gx .. ", " .. b.gy .. "   " .. sizeLabel(definition, b.dir), x + 12, y + 44, 7, 0xb7c9bcff)
-    drawText("Facing " .. ({ "EAST", "SOUTH", "WEST", "NORTH" })[b.dir + 1]
-        .. "  |  L" .. b.level .. "/3  |  Made " .. tostring(b.produced or 0), x + 12, y + 58, 7, 0xb7c9bcff)
-    drawText("PORT MANIFOLD  " .. portCount(definition, "input") .. " IN / " .. portCount(definition, "output") .. " OUT", x + 12, y + 75, 7, 0x9ed8caff)
-    local shownPorts = 0
-    for _, sourcePort in ipairs(definition.ports or {}) do
-        if shownPorts < 5 then
-            local port = orientedPort(b, sourcePort)
-            local sideName = ({ "E", "S", "W", "N" })[port.side + 1]
-            local role = if port.role == "input" then "IN " else "OUT"
-            local color = if port.role == "input" then 0x75d7c8ff else 0xffb47aff
-            local accepts = port.source.accepts and table.concat(port.source.accepts, "/") or "any"
-            drawText(role .. " " .. port.id .. "  " .. accepts .. "  @" .. port.gx .. "," .. port.gy .. " " .. sideName,
-                x + 14, y + 91 + shownPorts * 12, 6, color)
-            shownPorts += 1
-        end
-    end
+    local w = 236
+    local x, y = UI.w - w - 8, HUD_H + 8
+    local avail = zoomTop - 8 - y
+    local isRecipe = definition.machine == "recipe"
+    local fixedH = 76 + 15 + 4 + (isRecipe and 28 or 0) + 18 + 8 + 62 -- header, ports title, recipe, power line, buttons
     local totalPorts = #(definition.ports or {})
-    if totalPorts > shownPorts then
-        drawText("+ " .. (totalPorts - shownPorts) .. " more ports", x + 14, y + 91 + shownPorts * 12, 6, 0xa8b8aaff)
+    local shownPorts = math.min(totalPorts, clamp(math.floor((avail - fixedH - 13) / 13), 0, 6))
+    local h = math.min(avail, fixedH + shownPorts * 13 + (totalPorts > shownPorts and 13 or 0))
+    panel(x, y, w, h)
+    local ix, iw = x + 12, w - 24
+    drawText(currentTool == "edit" and "EDIT BUILDING" or "INSPECTOR", ix, y + 9, 10, PAL.muted)
+    drawFit(definition.name, ix, y + 24, iw, 14, PAL.gold, 10)
+    drawText("Tile " .. b.gx .. ", " .. b.gy .. "   " .. sizeLabel(definition, b.dir), ix, y + 44, 10, PAL.text)
+    drawFit("Facing " .. ({ "East", "South", "West", "North" })[b.dir + 1] .. "   Level " .. b.level .. "/3   Made " .. tostring(b.produced or 0),
+        ix, y + 58, iw, 10, PAL.muted, 9)
+    local cursor = y + 76
+    drawText("PORTS  " .. portCount(definition, "input") .. " in / " .. portCount(definition, "output") .. " out", ix, cursor, 10, PAL.cyan)
+    cursor += 15
+    for i = 1, shownPorts do
+        local port = orientedPort(b, definition.ports[i])
+        local sideName = ({ "E", "S", "W", "N" })[port.side + 1]
+        local isIn = port.role == "input"
+        local accepts = port.source.accepts and table.concat(port.source.accepts, "/") or "any"
+        gfx.circle(ix + 3, cursor + 5, 2.6, isIn and 0x65d8caff or 0xffb36aff)
+        drawFit(port.id .. "  " .. accepts .. "  " .. sideName, ix + 11, cursor, iw - 11, 10, isIn and 0x9fe6dcff or 0xffcfa0ff, 9)
+        cursor += 13
     end
-    if definition.machine == "recipe" then
+    if totalPorts > shownPorts then
+        drawText("+ " .. (totalPorts - shownPorts) .. " more ports", ix + 11, cursor, 9, PAL.muted)
+        cursor += 13
+    end
+    cursor += 4
+    if isRecipe then
         local parts = {}
         for itemKind, count in pairs(b.buffers or {}) do
             if count > 0 then parts[#parts + 1] = itemKind .. " x" .. count end
         end
-        drawText("INPUT BUFFER: " .. (#parts > 0 and table.concat(parts, ", ") or "empty"), x + 12, y + 154, 6, 0xd6c6f4ff)
-        drawText("Cycle: " .. string.format("%.1fs", definition.recipe.seconds or 1), x + 12, y + 166, 6, 0xb7c9bcff)
+        drawFit("Buffer: " .. (#parts > 0 and table.concat(parts, ", ") or "empty"), ix, cursor, iw, 10, 0xd6c6f4ff, 9)
+        drawText(string.format("Cycle %.1fs", definition.recipe.seconds or 1), ix, cursor + 13, 10, PAL.muted)
+        cursor += 28
     end
     local power = definition.power or {}
     if power.generateW then
-        drawText("GENERATION  " .. math.floor(powerOutputFor(b, 0)) .. " W", x + 12, y + 181, 7, 0xf4d17dff)
+        drawFit("Generating " .. formatPower(powerOutputFor(b, 0)), ix, cursor, iw, 11, 0xf4d17dff, 9)
     elseif power.storageJ then
-        drawText("STORAGE  " .. string.format("%.2f / %.2f MJ", (b.energyJ or 0) / 1000000, power.storageJ / 1000000), x + 12, y + 181, 6, 0x8edbd0ff)
+        drawFit(string.format("Stored %.2f / %.2f MJ", (b.energyJ or 0) / 1000000, power.storageJ / 1000000), ix, cursor, iw, 11, PAL.cyan, 9)
     elseif power.demandW then
-        drawText("LOAD  " .. power.demandW .. " W  |  " .. math.floor((b.powerRatio or 0) * 100) .. "%  |  PRI " .. (power.priority or 1), x + 12, y + 181, 6, (b.powerRatio or 0) >= 0.99 and 0x8edbd0ff or 0xffa07dff)
+        local ok = (b.powerRatio or 0) >= 0.99
+        drawFit("Load " .. power.demandW .. " W  /  " .. math.floor((b.powerRatio or 0) * 100) .. "% powered", ix, cursor, iw, 11, ok and PAL.cyan or PAL.bad, 9)
     end
-    button(x + 9, y + 215, 98, 24, "ROTATE -90", function() rotateSelected(-1) end, 0x4b6256ff)
-    button(x + 113, y + 215, 106, 24, "ROTATE +90", function() rotateSelected(1) end, 0x4b6256ff)
+    local by = y + h - 62
+    button(x + 8, by, (w - 24) / 2, 24, "ROTATE -90", function() rotateSelected(-1) end, 0x4b6256ff, false, 10)
+    button(x + 16 + (w - 24) / 2, by, (w - 24) / 2, 24, "ROTATE +90", function() rotateSelected(1) end, 0x4b6256ff, false, 10)
     local cost = math.floor(definition.cost * (0.62 + b.level * 0.48))
-    button(x + 9, y + 245, w - 18, 25, b.level >= 3 and "MAX LEVEL" or ("UPGRADE  $" .. cost), function() upgradeSelected() end, 0x725c37ff, b.level >= 3 or money < cost)
+    button(x + 8, by + 30, w - 16, 26, b.level >= 3 and "MAX LEVEL" or ("UPGRADE   $" .. cost), function() upgradeSelected() end,
+        0x7a6030ff, b.level >= 3 or money < cost)
 end
 
-local function drawBottomTools()
-    local labels = {
-        { "BUILD", "build" }, { "DELETE", "delete" }, { "WIRE", "wire" },
-        { "EDIT", "edit" }, { "INSPECT", "inspect" }, { "GRID", "power" },
-        { "SHOP", "shop" }, { "RESEARCH", "research" }, { "SAVES", "saves" }, { "MENU", "menu" },
-    }
-    local margin, gap = 8, 5
-    local bw = (W - margin * 2 - gap * (#labels - 1)) / #labels
-    local y, h = H - 48, 39
-    for i, entry in ipairs(labels) do
-        local actionName = entry[2]
-        local x = margin + (i - 1) * (bw + gap)
-        local isTool = actionName == currentTool
-        button(x, y, bw, h, entry[1], function()
-            local action = actionName
-            if action == "power" then
-                returnScreen = "game"
-                screen = "power"
-            elseif action == "shop" or action == "research" or action == "saves" or action == "menu" then
-                if action == "saves" then
-                    refreshSlots()
-                    returnScreen = "game"
-                    savePurpose = "save"
-                    saveName = "Factory " .. tostring(#slots + 1)
-                    selectedSave = 1
-                    savePage = 1
-                    screen = "saves"
-                    nameKeyboard = false
-                elseif action == "menu" then
-                    saveFactory("Autosave", true)
-                    screen = "menu"
-                else
-                    screen = action
-                end
-            else
-                currentTool = action
-                selectedBuilding = nil
-                wireStart = nil
-                moveBuildingId = nil
-                if action == "build" then
-                    buildInventoryPage = 1
-                    for _, d in ipairs(BUILDINGS) do
-                        if isUnlocked(d) and countInventory(d.id) > 0 then selectedBuild = d.id break end
-                    end
-                end
-            end
-        end, isTool and 0x658657ff or 0x304a41ff)
+local function drawToastAndHints(zoomTop)
+    local hint
+    if currentTool == "build" and not pendingPlace and selectedBuild and countInventory(selectedBuild) > 0 and not quickPlace then
+        hint = "Tap the map to preview " .. def(selectedBuild).name
+    elseif currentTool == "wire" then
+        hint = wireStart and "WIRE: tap the second building" or "WIRE: tap a building to start"
+    elseif currentTool == "edit" and moveBuildingId then
+        hint = "MOVE: tap the new top-left tile"
+    elseif currentTool == "delete" then
+        hint = "DELETE: tap a building to return it to inventory"
     end
+    local hintTop = UI.h - BAR_H - 8 - 24
+    if hint then
+        local hw = textW(hint, 10) + 22
+        panel((UI.w - hw) * 0.5, HUD_H + 8, hw, 24, 0x2b3a1ff0, 0x8c8a4cff)
+        drawText(hint, (UI.w - hw) * 0.5 + 11, HUD_H + 8 + 7, 10, 0xffe5a0ff)
+    end
+    if toast.time > 0 then
+        local a = clamp(toast.time / 0.35, 0, 1)
+        local maxW = math.max(180, UI.w - 2 * 130 - 24)
+        local text, size = fitText(toast.text, maxW, 11, 9)
+        local tw = textW(text, size)
+        local px, py = (UI.w - tw - 28) * 0.5, UI.h - BAR_H - 8 - 30
+        panel(px, py, tw + 28, 28, withAlpha(0x14281fff, 0.95 * a), withAlpha(PAL.border, a), true)
+        drawText(text, px + 14, py + (28 - lineH(size)) * 0.5, size, withAlpha(0xf5f6ecff, a))
+    end
+    return hintTop
 end
 
-local function drawZoomControls()
-    local x, y = W - 43, H * 0.42
-    button(x, y, 34, 32, "+", function() camera.zoom = math.min(2.6, camera.zoom * 1.18); clampCamera() end, 0x496d55ff)
-    button(x, y + 38, 34, 32, "-", function() camera.zoom = math.max(0.35, camera.zoom / 1.18); clampCamera() end, 0x496d55ff)
-    button(x, y + 76, 34, 32, "1:1", function() camera.zoom = 1; clampCamera() end, 0x3c594aff)
+local function drawPlaceBar()
+    if not (currentTool == "build" and pendingPlace and selectedBuild) then return end
+    local definition = def(selectedBuild)
+    local gx, gy = pendingOrigin(pendingPlace.tx, pendingPlace.ty)
+    local valid, reason = canPlaceBuilding(selectedBuild, gx, gy, buildRotation)
+    local barW = clamp(UI.w - 2 * (8 + 204 + 10), 300, 400)
+    local x, y, h = (UI.w - barW) * 0.5, HUD_H + 8, 64
+    panel(x, y, barW, h, 0x172a23f8, valid and 0x6a9a70ff or 0xa05a50ff)
+    local title = definition.name .. "  " .. sizeLabel(definition, buildRotation) .. "  facing "
+        .. ({ "E", "S", "W", "N" })[buildRotation + 1]
+    drawFit(title, x + 12, y + 8, barW - 24, 11, PAL.text, 9)
+    local status = valid and "Tap the building again, or press PLACE" or
+        (reason == "outside map" and "Blocked: outside the map" or "Blocked: tiles are occupied")
+    drawFit(status, x + 12, y + 22, barW - 24, 10, valid and PAL.good or PAL.bad, 9)
+    local gap = 6
+    local bw = (barW - 24 - gap * 2) / 3
+    button(x + 12, y + 36, bw, 22, "ROTATE", function()
+        buildRotation = (buildRotation + 1) % 4
+    end, 0x58705aff, false, 10)
+    button(x + 12 + bw + gap, y + 36, bw, 22, "PLACE", function() confirmPlacement() end, 0x4a8660ff, not valid, 10)
+    button(x + 12 + (bw + gap) * 2, y + 36, bw, 22, "CANCEL", function() pendingPlace = nil end, 0x80504aff, false, 10)
 end
 
 local function drawGame()
     gfx.clear(0x13231dff)
     drawGameWorld()
+    gfx.camera(UI.w * 0.5, UI.h * 0.5, UI.s)
+    local hintTop = UI.h - BAR_H - 8 - 30
+    local zoomTop = UI.h - BAR_H - 8 - 28
     drawTopHud()
-    drawToolDrawer()
-    drawInspector()
+    drawToolDrawer(hintTop)
+    drawInspector(zoomTop)
     drawZoomControls()
     drawBottomTools()
-    if toast.time > 0 then
-        local tw = gfx.measure(toast.text, 9)
-        panel((W - tw - 28) * 0.5, 50, tw + 28, 28, 0x14251ff0)
-        drawText(toast.text, (W - tw) * 0.5, 59, 9, 0xf3f4eaff)
+    drawToastAndHints(zoomTop)
+    drawPlaceBar()
+    gfx.camera_reset()
+end
+
+-- ============================================================================
+-- MENU (a live diorama of the factory on the meadow)
+-- ============================================================================
+local function drawBackdrop()
+    gfx.clear(0x0d1918ff)
+    local bands = 10
+    for i = 0, bands - 1 do
+        local shade = 20 + i * 3
+        gfx.rect(0, i * UI.h / bands, UI.w, UI.h / bands + 1, gfx.rgba(shade, shade + 15, shade + 12))
     end
-    if currentTool == "wire" then
-        drawText(wireStart and "WIRE: TAP THE SECOND BUILDING" or "WIRE: TAP A BUILDING TO START", 12, H - 62, 8, 0xffe5a0ff)
-    elseif currentTool == "edit" and moveBuildingId then
-        drawText("MOVE: TAP AN EMPTY TILE", 12, H - 62, 8, 0xffe5a0ff)
+    for i = 1, 26 do
+        local x = (i * 137 + 29) % math.max(UI.w, 1)
+        local y = (i * 83 + 61) % math.max(UI.h, 1)
+        gfx.circle(x, y, 1 + (i % 3), 0x9dd49b18)
     end
 end
 
-local function formatPower(value)
-    if value >= 1000000 then return string.format("%.2f MW", value / 1000000) end
-    if value >= 1000 then return string.format("%.2f kW", value / 1000) end
-    return string.format("%.0f W", value)
+local DIORAMA = {
+    { "extractor", 0, 2 }, { "conveyor", 2, 2 }, { "conveyor", 3, 2 }, { "smelter", 4, 2 },
+    { "conveyor", 6, 2 }, { "conveyor", 7, 2 }, { "assembler", 8, 2 }, { "conveyor", 11, 2 },
+    { "seller", 12, 2 }, { "geothermal_plant", 3, -1 }, { "lab", 9, 0 }, { "solar_array", 4, 4 },
+    { "battery_bank", 9, 4 },
+}
+local DIORAMA_ITEMS = {
+    { 2, 4, "ore" }, { 6, 8, "plate" }, { 11, 12, "gear" },
+}
+
+local function drawDiorama()
+    local ox, oy = 494, 497 -- scene origin tile on the map (keeps grass under the whole screen)
+    local zoom = math.max(2, math.floor(UI.s * 1.9 + 0.5))
+    local sceneCX, sceneCY = (ox + 7) * TILE, (oy + 2.5) * TILE
+    local shift = (W * 0.70 - W * 0.5) / zoom
+    local cx, cy = sceneCX - shift, sceneCY
+    gfx.camera(cx, cy, zoom)
+    drawTerrain(cx, cy, zoom)
+    local function size(id) local sz = def(id).size or { w = 1, h = 1 } return sz.w or 1, sz.h or 1 end
+    for _, e in ipairs(DIORAMA) do
+        local w, h = size(e[1])
+        if def(e[1]).machine ~= "belt" then
+            gfx.rrect((ox + e[2]) * TILE + 3, (oy + e[3]) * TILE + 4, w * TILE, h * TILE, 3, 0x07140e55)
+        end
+    end
+    local centers = {}
+    for _, e in ipairs(DIORAMA) do
+        local w, h = size(e[1])
+        local x, y = (ox + e[2]) * TILE, (oy + e[3]) * TILE
+        local t = getBuildingTexture(e[1], 0)
+        if t then gfx.sprite(t, x, y, w * TILE, h * TILE, 0xffffffff) end
+        if e[1] == "geothermal_plant" then
+            for i = 0, 2 do
+                local ph = (clock * 0.32 + i / 3) % 1
+                gfx.circle(x + w * TILE * 0.5 + math.sin(clock * 0.9 + i * 2.1) * 3 * ph, y + h * TILE * 0.4 - ph * h * TILE * 0.8,
+                    2.5 + ph * 5.5, withAlpha(0xf4f7f2ff, (1 - ph) * 0.34))
+            end
+        elseif def(e[1]).machine == "belt" then
+            local phase = (clock * def(e[1]).speed * TILE) % 5
+            for k = 0, 3 do
+                local tt = k * 5 + phase
+                if tt > 0.5 and tt < TILE - 0.5 then gfx.line(x + tt, y + 4, x + tt, y + TILE - 4, 1, 0x9fb6b24a) end
+            end
+        end
+        centers[e[1] .. e[2]] = { x + w * TILE * 0.5, y + h * TILE * 0.5 }
+    end
+    local grid = centers["geothermal_plant3"]
+    for _, key in ipairs({ "extractor0", "smelter4", "assembler8", "seller12", "lab9", "battery_bank9" }) do
+        local c = centers[key]
+        if c and grid then
+            gfx.line(grid[1], grid[2] + 3, c[1], c[2] + 3, 3, 0x0a14106a)
+            gfx.line(grid[1], grid[2], c[1], c[2], 1.6, 0x7fd9b8ff)
+            gfx.circle(c[1], c[2], 2.2, 0x7fd9b8ff)
+        end
+    end
+    if grid then gfx.circle(grid[1], grid[2], 2.6, 0x7fd9b8ff) end
+    for _, seg in ipairs(DIORAMA_ITEMS) do
+        local len = seg[2] - seg[1]
+        for i = 0, 2 do
+            local u = (clock * 1.6 / len + i / 3) % 1
+            drawItemShape(seg[3], (ox + seg[1] + u * len) * TILE, (oy + 2.5) * TILE)
+        end
+    end
+    local halfW, halfH = W / zoom * 0.5, H / zoom * 0.5
+    drawCloudShadows(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+    gfx.camera_reset()
 end
 
-local function formatEnergy(value)
-    if value >= 1000000 then return string.format("%.2f MJ", value / 1000000) end
-    if value >= 1000 then return string.format("%.1f kJ", value / 1000) end
-    return string.format("%.0f J", value)
+local function drawMenu()
+    gfx.clear(0x0d1918ff)
+    drawDiorama()
+    gfx.camera(UI.w * 0.5, UI.h * 0.5, UI.s)
+    local panelW = math.min(UI.w * 0.52, 430)
+    for i = 0, 89 do
+        local x = i * panelW / 90
+        gfx.rect(x, 0, panelW / 90 + 1, UI.h, withAlpha(0x0b1815ff, 0.93 * (1 - i / 90) ^ 1.4))
+    end
+    local x = 44
+    drawText("FACTORY", x, UI.h * 0.14, 34, 0xd7ebd4ff)
+    drawText("FRONTIER", x, UI.h * 0.14 + 38, 34, 0xf2c97aff)
+    drawText("Build a better flow.", x + 3, UI.h * 0.14 + 86, 13, 0xb2cdb9ff)
+    drawText("A little grass, a lot of machinery.", x + 3, UI.h * 0.14 + 106, 11, 0x84a090ff)
+    local bw, bh = math.min(260, panelW - 60), 40
+    local y = UI.h * 0.14 + 146
+    button(x, y, bw, bh, "NEW FACTORY", function() newFactory() end, 0x4a8660ff, false, 13)
+    button(x, y + 50, bw, bh, "CONTINUE", function()
+        if not tryAutosave() then say("No autosave found yet.", "error") end
+    end, 0x38604fff, not storage.get("factory_autosave"), 13)
+    button(x, y + 100, bw, bh, "LOAD NAMED SAVE", function()
+        refreshSlots()
+        selectedSave = 1
+        savePage = 1
+        savePurpose = "load"
+        returnScreen = "menu"
+        nameKeyboard = false
+        screen = "saves"
+    end, 0x38604fff, false, 13)
+    drawText("1000 x 1000 tiles  -  touch and mouse  -  Luau", x + 2, UI.h - 28, 10, 0x6f9180ff)
+    gfx.camera_reset()
+end
+
+-- ============================================================================
+-- POWER, SHOP, RESEARCH
+-- ============================================================================
+local function backButton(label)
+    button(24, UI.h - 52, 140, 32, label or "BACK TO FACTORY", function() screen = "game" end, 0x3f6a52ff, false, 11)
+end
+
+local function pagerButtons(page, pageCount, setPage)
+    local x = UI.w - 24 - 190
+    local y = UI.h - 52
+    button(x, y, 56, 32, "PREV", function() setPage(math.max(1, page - 1)) end, PAL.btn, page <= 1, 10)
+    drawCentered(page .. " / " .. pageCount, x + 95, y + 10, 11, PAL.muted)
+    button(x + 134, y, 56, 32, "NEXT", function() setPage(math.min(pageCount, page + 1)) end, PAL.btn, page >= pageCount, 10)
 end
 
 local function drawPowerDashboard()
     drawBackdrop()
-    panel(24, 20, W - 48, H - 40, 0x172922f5)
-    drawText("ELECTRICAL GRID CONTROL", 46, 36, 17, 0xe4edddff)
-    drawText("Live network balance · joules are stored energy, watts are power flow", 48, 60, 7, 0xa7c0adff)
+    panel(16, 14, UI.w - 32, UI.h - 28, PAL.panel, PAL.border, true)
+    drawText("ELECTRICAL GRID", 36, 28, 18, 0xe4edddff)
+    drawFit("Watts are power flow, joules are stored energy. Connect machines with the WIRE tool.", 38, 52, UI.w - 76, 10, PAL.muted, 9)
 
-    local cardY, cardH, gap = 82, 70, 10
-    local cardW = (W - 112) / 4
+    local cardY, cardH, gap = 76, 58, 10
+    local cardW = (UI.w - 72 - gap * 3) / 4
     local cards = {
         { "GENERATION", formatPower(powerSummary.generationW), 0xf4d17dff },
         { "CONSUMPTION", formatPower(powerSummary.demandW), 0xc4d8e5ff },
-        { "DELIVERED", formatPower(powerSummary.servedW), 0x8edbd0ff },
-        { "BATTERY STORAGE", formatEnergy(powerSummary.storedJ), 0xb8b0f4ff },
+        { "DELIVERED", formatPower(powerSummary.servedW), PAL.cyan },
+        { "BATTERY STORAGE", formatEnergy(powerSummary.storedJ), PAL.purple },
     }
     for i, card in ipairs(cards) do
-        local x = 46 + (i - 1) * (cardW + gap)
-        panel(x, cardY, cardW, cardH, 0x253e35f5)
-        drawText(card[1], x + 10, cardY + 10, 6, 0xa9c3b1ff)
-        drawText(card[2], x + 10, cardY + 31, 13, card[3])
+        local x = 36 + (i - 1) * (cardW + gap)
+        panel(x, cardY, cardW, cardH, PAL.panel2, 0x3a5c4cff, true)
+        drawFit(card[1], x + 12, cardY + 10, cardW - 24, 9, PAL.muted, 8)
+        drawFit(card[2], x + 12, cardY + 28, cardW - 24, 17, card[3], 11)
     end
 
-    drawText("NETWORKS  " .. tostring(#powerNetworks), 48, 169, 9, 0xe4edddff)
-    drawText("CABLES ARE 1.8 kW EACH · 98.5% NOMINAL EFFICIENCY · CONNECT WITH WIRE TOOL", 48, 185, 6, 0xa7c0adff)
-    local rowY, rowH = 202, 35
-    local maxRows = math.max(1, math.floor((H - 270) / rowH))
+    local listTop = cardY + cardH + 14
+    drawText("NETWORKS  " .. tostring(#powerNetworks), 38, listTop, 11, PAL.text)
+    drawFit("Each cable carries 1.8 kW. Efficiency falls with cable length.", 140, listTop + 1, UI.w - 190, 10, PAL.dim, 9)
+    local rowY, rowH = listTop + 22, 54
+    local footerTop = UI.h - 52 - 34
+    local maxRows = math.max(1, math.floor((footerTop - rowY) / rowH))
     if #powerNetworks == 0 then
-        drawText("No buildings in the factory yet. Buy a generator, then connect it to machines with WIRE.", 54, rowY + 15, 8, 0xb8cbbdff)
+        drawFit("No buildings yet. Buy a generator in SHOP, place it, then connect machines to it with WIRE.", 40, rowY + 8, UI.w - 80, 11, PAL.muted, 9)
     else
         for i, network in ipairs(powerNetworks) do
             if i > maxRows then break end
             local y = rowY + (i - 1) * rowH
-            panel(46, y, W - 92, rowH - 3, 0x223a32f5)
+            panel(36, y, UI.w - 72, rowH - 6, 0x22392fff, 0x3a5c4cff, true)
             local ratio = if network.demandW > 0 then network.servedW / network.demandW else 1
             local status = if network.outageCount > 0 then "BROWNOUT" elseif network.demandW == 0 then "IDLE" else "ONLINE"
-            local statusColor = if network.outageCount > 0 then 0xffa07dff elseif network.demandW == 0 then 0xb8cbbdff else 0x8edbd0ff
-            drawText("NETWORK " .. i .. "  " .. status, 56, y + 5, 7, statusColor)
-            drawText(formatPower(network.generationW) .. " GEN  /  " .. formatPower(network.demandW) .. " LOAD  /  " .. math.floor(ratio * 100) .. "%", 190, y + 5, 7, 0xe0e8ddff)
-            local cableCap = if network.capacityW == math.huge then "LOCAL" else formatPower(network.capacityW)
-            drawText(tostring(network.buildings) .. " buildings · " .. tostring(network.cables) .. " cables · " .. cableCap .. " capacity · " .. string.format("%.1f%% eff", network.efficiency * 100) .. " · " .. formatEnergy(network.storageJ) .. " stored · " .. formatPower(network.lossW) .. " loss", 56, y + 18, 6, 0xa7c0adff)
+            local statusColor = if network.outageCount > 0 then PAL.bad elseif network.demandW == 0 then PAL.muted else PAL.cyan
+            drawText("NETWORK " .. i, 48, y + 8, 11, PAL.text)
+            drawText(status, 48 + textW("NETWORK " .. i, 11) + 12, y + 8, 11, statusColor)
+            local barW = 120
+            local bx = UI.w - 36 - 12 - barW
+            gfx.rrect(bx, y + 11, barW, 8, 4, 0x0b1713ff)
+            if ratio > 0 then
+                gfx.rrect(bx, y + 11, math.max(5, barW * clamp(ratio, 0, 1)), 8, 4,
+                    ratio >= 0.99 and 0x6fd49aff or (ratio > 0.6 and 0xf2c76aff or 0xff8a68ff))
+            end
+            drawRight(math.floor(ratio * 100) .. "%", bx - 8, y + 8, 11, PAL.text)
+            local cableCap = if network.capacityW == math.huge then "local" else formatPower(network.capacityW)
+            drawFit(formatPower(network.generationW) .. " gen   " .. formatPower(network.demandW) .. " load   "
+                .. network.buildings .. " buildings   " .. network.cables .. " cables   " .. cableCap .. " capacity",
+                48, y + 26, UI.w - 72 - 24, 10, 0xd9e6d6ff, 8)
+            drawFit(string.format("%.1f%% efficient   ", network.efficiency * 100) .. formatEnergy(network.storageJ)
+                .. " stored   " .. formatPower(network.lossW) .. " lost in cables", 48, y + 38, UI.w - 72 - 24, 9, PAL.muted, 8)
         end
         if #powerNetworks > maxRows then
-            drawText("+ " .. (#powerNetworks - maxRows) .. " more networks", 54, rowY + maxRows * rowH + 4, 7, 0xa7c0adff)
+            drawText("+ " .. (#powerNetworks - maxRows) .. " more networks", 40, rowY + maxRows * rowH, 10, PAL.muted)
         end
     end
     local solar = math.floor(solarFactor() * 100)
-    drawText("DAYLIGHT  " .. solar .. "%   |   GRID LOSSES  " .. formatPower(powerSummary.lossW) .. "   |   PRIORITY-BASED LOAD SHEDDING", 48, H - 75, 7, 0xd4c18fff)
-    button(48, H - 53, 132, 30, "BACK TO FACTORY", function() screen = "game" end, 0x3e6650ff)
+    drawFit("Daylight " .. solar .. "%   |   Cable losses " .. formatPower(powerSummary.lossW)
+        .. "   |   Higher priority machines are powered first", 38, footerTop + 2, UI.w - 76, 10, 0xd4c18fff, 9)
+    backButton()
+end
+
+local function techRequirementText(definition)
+    return "Requires " .. techName(definition.tech)
 end
 
 local function drawShop()
     drawBackdrop()
-    panel(24, 24, W - 48, H - 48, 0x172922f5)
-    drawText("BUILDING SHOP", 48, 42, 18, 0xe4edddff)
-    drawText("Buy structures into inventory. Footprints and port layouts are shown on each card.", 50, 66, 7, 0xa7c0adff)
-    drawText("AVAILABLE  $" .. money, W - 170, 46, 9, 0xffd68aff)
-    local cols = if #BUILDINGS > 10 then 3 else 2
-    local rows = math.ceil(#BUILDINGS / cols)
-    local startY = 88
-    local rowGap = math.min(82, math.max(60, (H - 100 - startY) / rows))
-    local cardH = rowGap - 5
-    local cardGap = if cols == 3 then 12 else 24
-    local cardW = (W - 126 - cardGap * (cols - 1)) / cols
-    for i, definition in ipairs(BUILDINGS) do
-        local buildingID, buildingName, buildingCost, buildingTech = definition.id, definition.name, definition.cost, definition.tech
-        local col = (i - 1) % cols
-        local row = math.floor((i - 1) / cols)
-        local x = 48 + col * (cardW + cardGap)
-        local y = startY + row * rowGap
-        panel(x, y, cardW, cardH, 0x263e35f5)
-        local iconSize = math.min(38, cardH - 18)
-        drawBuildingIcon(definition, x + 8, y + 8, iconSize)
-        local textX = x + iconSize + 16
-        drawText(buildingName, textX, y + 7, 8, 0xe5eddfff)
-        local power = definition.power or {}
-        local powerLabel = if power.generateW then formatPower(power.generateW) .. " GEN"
-            elseif power.demandW then power.demandW .. " W LOAD"
-            elseif power.storageJ then formatEnergy(power.storageJ)
-            else "NO GRID"
-        drawText("$" .. buildingCost .. "  " .. sizeLabel(definition) .. "  "
-            .. portCount(definition, "input") .. "I/" .. portCount(definition, "output") .. "O  " .. powerLabel .. "  Stock " .. countInventory(buildingID),
-            textX, y + 23, 6, 0xf0cf8bff)
+    panel(16, 14, UI.w - 32, UI.h - 28, PAL.panel, PAL.border, true)
+    drawText("BUILDING SHOP", 36, 28, 18, 0xe4edddff)
+    drawFit("Buy structures into your inventory, then place them with BUILD.", 38, 52, UI.w - 260, 10, PAL.muted, 9)
+    drawRight("$ " .. commas(money), UI.w - 38, 30, 16, PAL.gold)
+
+    local cols = if UI.w >= 1000 then 3 else 2
+    local gap = 12
+    local cardH = 66
+    local top = 78
+    local avail = UI.h - 52 - 14 - top
+    local rows = math.max(1, math.floor((avail + gap) / (cardH + gap)))
+    local perPage = rows * cols
+    local pageCount = math.max(1, math.ceil(#BUILDINGS / perPage))
+    shopPage = clamp(shopPage, 1, pageCount)
+    local cardW = (UI.w - 72 - gap * (cols - 1)) / cols
+    local first = (shopPage - 1) * perPage + 1
+    for i = first, math.min(#BUILDINGS, first + perPage - 1) do
+        local definition = BUILDINGS[i]
+        local buildingID, buildingName, buildingCost = definition.id, definition.name, definition.cost
+        local slot = i - first
+        local x = 36 + (slot % cols) * (cardW + gap)
+        local y = top + math.floor(slot / cols) * (cardH + gap)
         local locked = not isUnlocked(definition)
-        local buttonY = y + cardH - 23
-        button(x + cardW - 82, buttonY, 72, 19, locked and "LOCKED" or "BUY", function()
-            if money < buildingCost then say("Not enough Money.") return end
+        panel(x, y, cardW, cardH, locked and 0x1d2f29ff or PAL.panel2, 0x3a5c4cff, true)
+        drawBuildingIcon(definition, x + 8, y + 10, 44)
+        local textX = x + 62
+        local btnW = 64
+        local textW_ = cardW - 62 - btnW - 22
+        drawFit(buildingName, textX, y + 8, cardW - 62 - 12, 12, locked and PAL.dim or PAL.text, 9)
+        local power = definition.power or {}
+        local powerLabel = if power.generateW then formatPower(power.generateW) .. " output"
+            elseif power.demandW then power.demandW .. " W load"
+            elseif power.storageJ then formatEnergy(power.storageJ) .. " storage"
+            else "no power use"
+        drawFit(sizeLabel(definition) .. "   " .. portCount(definition, "input") .. " in / "
+            .. portCount(definition, "output") .. " out   " .. powerLabel, textX, y + 26, cardW - 62 - 12, 10, PAL.muted, 9)
+        if locked then
+            drawFit(techRequirementText(definition), textX, y + 42, textW_, 10, PAL.purple, 9)
+        else
+            drawFit("In stock: " .. countInventory(buildingID), textX, y + 42, textW_, 10, PAL.cyan, 9)
+        end
+        button(x + cardW - btnW - 8, y + cardH - 28, btnW, 22, locked and "LOCKED" or ("BUY $" .. buildingCost), function()
+            if money < buildingCost then say("Not enough Money.", "error") return end
             money -= buildingCost
             inventory[buildingID] = countInventory(buildingID) + 1
-            say(buildingName .. " added to inventory")
-        end, 0x4b7956ff, locked or money < definition.cost)
-        if locked and cardH >= 62 then drawText("Requires " .. (buildingTech or "research"), textX, y + cardH - 15, 6, 0xc2b7e8ff) end
+            sfx("buy", { volume = 0.5 })
+            say(buildingName .. " added to inventory", "quiet")
+        end, 0x4d7f58ff, locked or money < buildingCost, 10)
     end
-    button(48, H - 77, 130, 30, "BACK TO FACTORY", function() screen = "game" end, 0x3e6650ff)
+    backButton()
+    pagerButtons(shopPage, pageCount, function(p) shopPage = p end)
 end
 
 local function drawResearch()
     drawBackdrop()
-    panel(24, 24, W - 48, H - 48, 0x172922f5)
-    drawText("RESEARCH TREE", 48, 42, 18, 0xe4edddff)
-    drawText("Spend RP to unlock new machines, larger footprints and advanced port layouts.", 50, 66, 7, 0xa7c0adff)
-    drawText("AVAILABLE  " .. tostring(rp) .. " RP", W - 170, 46, 9, 0xc7bbffff)
-    local cols = 2
-    local rows = math.ceil(#TECH / cols)
-    local cardW = (W - 126) / cols
-    local cardH = math.min(113, math.max(72, (H - 190) / rows - 8))
-    local rowGap = cardH + 8
-    for i, tech in ipairs(TECH) do
-        local techID, techName, techCost, techRequires = tech.id, tech.name, tech.cost, tech.requires
-        local techUnlocks = tech.unlocks
-        local col = (i - 1) % 2
-        local row = math.floor((i - 1) / 2)
-        local x = 48 + col * (cardW + 24)
-        local y = 88 + row * rowGap
+    panel(16, 14, UI.w - 32, UI.h - 28, PAL.panel, PAL.border, true)
+    drawText("RESEARCH TREE", 36, 28, 18, 0xe4edddff)
+    drawFit("Spend research points to unlock machines, larger footprints and advanced port layouts.", 38, 52, UI.w - 260, 10, PAL.muted, 9)
+    drawRight(commas(rp) .. " RP", UI.w - 38, 30, 16, PAL.purple)
+
+    local cols, gap = 2, 12
+    local cardH, top = 92, 78
+    local avail = UI.h - 52 - 14 - top
+    local rows = math.max(1, math.floor((avail + gap) / (cardH + gap)))
+    local perPage = rows * cols
+    local pageCount = math.max(1, math.ceil(#TECH / perPage))
+    researchPage = clamp(researchPage, 1, pageCount)
+    local cardW = (UI.w - 72 - gap) / 2
+    local first = (researchPage - 1) * perPage + 1
+    for i = first, math.min(#TECH, first + perPage - 1) do
+        local tech = TECH[i]
+        local techID, techLabel, techCost, techRequires = tech.id, tech.name, tech.cost, tech.requires
+        local slot = i - first
+        local x = 36 + (slot % cols) * (cardW + gap)
+        local y = top + math.floor(slot / cols) * (cardH + gap)
         local done = unlocked[techID] == true
         local prereq = not techRequires or unlocked[techRequires] == true
-        panel(x, y, cardW, cardH, done and 0x294c3bf5 or 0x263e35f5)
-        drawText("TIER " .. tech.tier, x + 11, y + 7, 6, 0xe0c98dff)
-        drawText(techName, x + 11, y + 19, 9, 0xe5eddfff)
-        drawText(tech.desc, x + 11, y + 34, 6, 0xb9cbbdff)
-        drawText("Unlocks: " .. def(techUnlocks).name .. " (" .. sizeLabel(def(techUnlocks)) .. ")", x + 11, y + 47, 6, 0xa6c5b0ff)
-        local buttonY = y + cardH - 25
-        button(x + cardW - 112, buttonY, 100, 20, done and "UNLOCKED" or ("RESEARCH " .. techCost .. " RP"), function()
-            if rp < techCost then say("Not enough Research Points.") return end
-            if not prereq then say("Research the prerequisite first.") return end
+        panel(x, y, cardW, cardH, done and 0x294d3bff or PAL.panel2, done and 0x5f9a73ff or 0x3a5c4cff, true)
+        drawFit(techLabel, x + 12, y + 8, cardW - 24 - 54, 13, PAL.text, 10)
+        drawRight("Tier " .. tech.tier, x + cardW - 12, y + 10, 10, 0xe0c98dff)
+        local lines = wrapText(tech.desc, cardW - 24, 10, 2)
+        for li, line in ipairs(lines) do drawText(line, x + 12, y + 28 + (li - 1) * 13, 10, 0xc3d3c4ff) end
+        local unlockText = "Unlocks " .. def(tech.unlocks).name .. " (" .. sizeLabel(def(tech.unlocks)) .. ")"
+        drawFit(unlockText, x + 12, y + 58, cardW - 24 - 128, 10, 0xa6d4b6ff, 9)
+        if techRequires and not done then
+            drawFit("Requires " .. techName(techRequires), x + 12, y + 73, cardW - 24 - 128, 10, prereq and PAL.dim or PAL.purple, 9)
+        end
+        button(x + cardW - 12 - 116, y + cardH - 32, 116, 24, done and "UNLOCKED" or ("RESEARCH  " .. techCost .. " RP"), function()
+            if rp < techCost then say("Not enough Research Points.", "error") return end
+            if not prereq then say("Research the prerequisite first.", "error") return end
             rp -= techCost
             unlocked[techID] = true
-            say(techName .. " researched!")
-        end, done and 0x4d7955ff or 0x635a91ff, done or not prereq or rp < tech.cost)
-        if techRequires then drawText("Requires " .. techRequires, x + 11, buttonY + 6, 6, 0xb9b3e5ff) end
+            sfx("research", { volume = 0.55 })
+            say(techLabel .. " researched!", "quiet")
+        end, done and 0x4d7955ff or 0x6a60a0ff, done or not prereq or rp < techCost, 10)
     end
-    button(48, H - 77, 130, 30, "BACK TO FACTORY", function() screen = "game" end, 0x3e6650ff)
+    backButton()
+    pagerButtons(researchPage, pageCount, function(p) researchPage = p end)
+end
+
+-- ============================================================================
+-- SAVES (with a full on-screen keyboard)
+-- ============================================================================
+local function nameWantsCap()
+    local auto = #saveName == 0 or string.sub(saveName, -1) == " "
+    if shiftFlip then return not auto end
+    return auto
 end
 
 local function appendName(char)
-    if #saveName < 22 then saveName = saveName .. char end
+    if #saveName >= 22 then return end
+    if string.match(char, "^%a$") then
+        char = nameWantsCap() and string.upper(char) or string.lower(char)
+    end
+    saveName = saveName .. char
+    shiftFlip = false
+end
+
+local function backspaceName()
+    if #saveName > 0 then
+        saveName = string.sub(saveName, 1, #saveName - 1)
+        shiftFlip = false
+    end
+end
+
+local KEY_ROWS = {
+    { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" },
+    { "q", "w", "e", "r", "t", "y", "u", "i", "o", "p" },
+    { "a", "s", "d", "f", "g", "h", "j", "k", "l", "-" },
+    { "SHIFT", "z", "x", "c", "v", "b", "n", "m", "BACKSPACE" },
+    { "_", "SPACE", "DONE" },
+}
+local KEY_WEIGHTS = {
+    SHIFT = 1.6, BACKSPACE = 2.2, SPACE = 5, DONE = 2, ["_"] = 1,
+}
+
+local function drawKeyboard(x, y, w, h)
+    local gap = 4
+    local keyH = clamp(math.floor((h - gap * (#KEY_ROWS - 1)) / #KEY_ROWS), 20, 34)
+    for r, row in ipairs(KEY_ROWS) do
+        local totalWeight = 0
+        for _, key in ipairs(row) do totalWeight += KEY_WEIGHTS[key] or 1 end
+        local unit = (w - gap * (#row - 1)) / totalWeight
+        local kx = x
+        local ky = y + (r - 1) * (keyH + gap)
+        for _, key in ipairs(row) do
+            local kw = unit * (KEY_WEIGHTS[key] or 1)
+            local label, style = key, 0x3d5c4fff
+            if string.match(key, "^%a$") then
+                label = nameWantsCap() and string.upper(key) or key
+            elseif key == "BACKSPACE" then
+                label, style = "BACKSPACE", 0x7a4d44ff
+            elseif key == "SHIFT" then
+                style = shiftFlip and 0x6a9460ff or 0x4b6256ff
+            elseif key == "DONE" then
+                style = 0x4a8660ff
+            elseif key == "SPACE" then
+                label = "SPACE"
+            end
+            local keyId = key
+            button(kx, ky, kw, keyH, label, function()
+                sfx("ui_click", { volume = 0.3, bus = "ui" })
+                if keyId == "BACKSPACE" then
+                    backspaceName()
+                    delHold = { t = 0, rate = 0 }
+                elseif keyId == "SHIFT" then shiftFlip = not shiftFlip
+                elseif keyId == "SPACE" then appendName(" ")
+                elseif keyId == "DONE" then nameKeyboard = false
+                else appendName(keyId) end
+            end, style, false, 11)
+            kx += kw + gap
+        end
+    end
 end
 
 local function drawSaveScreen()
     drawBackdrop()
-    panel(20, 20, W - 40, H - 40, 0x172922f5)
-    drawText(savePurpose == "save" and "FACTORY SAVES / SAVE MANAGER" or "LOAD A FACTORY", 42, 37, 17, 0xe4edddff)
-    drawText("Named saves are stored on this device.", 44, 62, 8, 0xa7c0adff)
-    local leftX, leftY, leftW = 42, 88, math.min(340, W * 0.38)
-    panel(leftX, leftY, leftW, H - 158, 0x223b32ff)
-    drawText("SAVED FACTORIES", leftX + 12, leftY + 11, 9, 0xe3eddfff)
+    panel(16, 14, UI.w - 32, UI.h - 28, PAL.panel, PAL.border, true)
+    drawText(savePurpose == "save" and "SAVE MANAGER" or "LOAD A FACTORY", 36, 26, 18, 0xe4edddff)
+    drawText("Named saves are stored on this device.", 38, 50, 10, PAL.muted)
+
+    local leftX, leftY = 36, 72
+    local leftW = clamp(UI.w * 0.34, 240, 330)
+    local leftH = UI.h - leftY - 64
+    panel(leftX, leftY, leftW, leftH, PAL.panel2, 0x3a5c4cff, true)
+    drawText("SAVED FACTORIES", leftX + 12, leftY + 10, 10, PAL.text)
+    local rowH = 32
+    local perPage = math.max(1, math.floor((leftH - 38 - 40) / rowH))
     if #slots == 0 then
-        drawText("No named saves yet.", leftX + 14, leftY + 45, 8, 0xa5b8aaff)
-        drawText("Start a factory, then save it here.", leftX + 14, leftY + 60, 7, 0x91aa9aff)
+        drawText("No named saves yet.", leftX + 14, leftY + 40, 11, PAL.muted)
+        drawFit("Start a factory, then save it here.", leftX + 14, leftY + 58, leftW - 28, 10, PAL.dim, 9)
     else
-        local totalPages = math.max(1, math.ceil(#slots / 8))
+        local totalPages = math.max(1, math.ceil(#slots / perPage))
         savePage = clamp(savePage, 1, totalPages)
-        local firstSlot = (savePage - 1) * 8 + 1
-        local lastSlot = math.min(#slots, firstSlot + 7)
-        for i = firstSlot, lastSlot do
+        local firstSlot = (savePage - 1) * perPage + 1
+        for i = firstSlot, math.min(#slots, firstSlot + perPage - 1) do
             local slot = slots[i]
             local saveIndex, saveTitle = i, slot.name
-            local y = leftY + 31 + (i - firstSlot) * 36
-            button(leftX + 8, y, leftW - 16, 30, (i == selectedSave and "> " or "  ") .. saveTitle, function()
+            local y = leftY + 30 + (i - firstSlot) * rowH
+            button(leftX + 8, y, leftW - 16, rowH - 4, (i == selectedSave and "> " or "") .. saveTitle, function()
                 selectedSave = saveIndex
                 saveName = saveTitle
-            end, i == selectedSave and 0x5a8058ff or 0x344e43ff)
+            end, i == selectedSave and 0x5f875bff or 0x345044ff, false, 11)
         end
-        local pageY = H - 93
-        button(leftX + 8, pageY, 54, 23, "PREV", function()
+        local pageY = leftY + leftH - 34
+        button(leftX + 8, pageY, 54, 26, "PREV", function()
             savePage = math.max(1, savePage - 1)
-            selectedSave = (savePage - 1) * 8 + 1
-        end, 0x3b5749ff, savePage <= 1)
-        drawText("PAGE " .. savePage .. " / " .. totalPages, leftX + 78, pageY + 7, 7, 0xa8bdadff)
-        button(leftX + leftW - 62, pageY, 54, 23, "NEXT", function()
+            selectedSave = (savePage - 1) * perPage + 1
+        end, PAL.btn, savePage <= 1, 10)
+        drawCentered("Page " .. savePage .. "/" .. totalPages, leftX + leftW * 0.5, pageY + 7, 10, PAL.muted)
+        button(leftX + leftW - 62, pageY, 54, 26, "NEXT", function()
             savePage = math.min(totalPages, savePage + 1)
-            selectedSave = (savePage - 1) * 8 + 1
-        end, 0x3b5749ff, savePage >= totalPages)
+            selectedSave = (savePage - 1) * perPage + 1
+        end, PAL.btn, savePage >= totalPages, 10)
     end
-    local rx, rw = leftX + leftW + 20, W - (leftX + leftW + 62)
-    panel(rx, leftY, rw, 104, 0x223b32ff)
-    drawText("SAVE NAME", rx + 12, leftY + 11, 9, 0xe3eddfff)
-    gfx.rrect(rx + 10, leftY + 31, rw - 20, 31, 5, 0x0f1f1aff)
-    drawText(saveName .. (nameKeyboard and "_" or ""), rx + 18, leftY + 41, 11, 0xf0d99eff)
-    button(rx + 10, leftY + 68, rw - 20, 25, nameKeyboard and "KEYBOARD OPEN" or "EDIT NAME / TOUCH KEYPAD", function() nameKeyboard = not nameKeyboard end, 0x3e6550ff)
-    local btnY = leftY + 117
+
+    local rx = leftX + leftW + 14
+    local rw = UI.w - 36 - rx
+    local y = leftY
+    if savePurpose == "save" then
+        panel(rx, y, rw, 44, PAL.panel2, 0x3a5c4cff, true)
+        drawText("SAVE NAME", rx + 12, y + 7, 9, PAL.muted)
+        local nameBoxX, nameBoxW = rx + 12, rw - 24 - 96
+        gfx.rrect(nameBoxX, y + 19, nameBoxW, 20, 5, nameKeyboard and 0x6a9460ff or 0x3a5c4cff)
+        gfx.rrect(nameBoxX + 1, y + 20, nameBoxW - 2, 18, 4, 0x0f1f1aff)
+        local shown = fitText(saveName, nameBoxW - 20, 12, 10)
+        drawText(shown, nameBoxX + 8, y + 21, 12, 0xf0d99eff)
+        if nameKeyboard and (clock % 1) < 0.6 then
+            gfx.rect(nameBoxX + 9 + textW(shown, 12), y + 22, 1.5, 14, 0xf0d99eff)
+        end
+        button(rx + rw - 12 - 88, y + 17, 88, 24, nameKeyboard and "HIDE KEYS" or "EDIT NAME", function()
+            nameKeyboard = not nameKeyboard
+        end, 0x3f6a52ff, false, 10)
+        y += 52
+    end
     local gap = 6
     local bw = (rw - gap * 3) / 4
-    button(rx, btnY, bw, 34, "SAVE NEW", function()
+    button(rx, y, bw, 32, "SAVE NEW", function()
         if savePurpose == "save" then
             saveFactory(saveName, false)
             refreshSlots()
             selectedSave = 1
             savePage = 1
         else
-            say("Open a factory before saving.")
+            say("Open a factory before saving.", "error")
         end
-    end, 0x4b7956ff, savePurpose ~= "save")
-    button(rx + (bw + gap), btnY, bw, 34, "OVERWRITE", function()
+    end, 0x4b7956ff, savePurpose ~= "save", 11)
+    button(rx + (bw + gap), y, bw, 32, "OVERWRITE", function()
         local slot = slots[selectedSave]
         if slot and savePurpose == "save" then
             saveFactory(slot.name, false)
             saveName = slot.name
             refreshSlots()
-        else say("Select a saved factory first.") end
-    end, 0x5b6748ff, savePurpose ~= "save" or slots[selectedSave] == nil)
-    button(rx + (bw + gap) * 2, btnY, bw, 34, "LOAD", function()
+        else say("Select a saved factory first.", "error") end
+    end, 0x5f6c48ff, savePurpose ~= "save" or slots[selectedSave] == nil, 11)
+    button(rx + (bw + gap) * 2, y, bw, 32, "LOAD", function()
         local slot = slots[selectedSave]
-        if slot then loadSave(slot.key) else say("Select a save first.") end
-    end, 0x496e64ff, slots[selectedSave] == nil)
-    button(rx + (bw + gap) * 3, btnY, bw, 34, "DELETE", function()
-        if slots[selectedSave] then deleteSave(selectedSave) else say("Select a save first.") end
-    end, 0x754b45ff, slots[selectedSave] == nil)
-    if nameKeyboard then
-        local chars = { "A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z","SPACE","DEL","DONE" }
-        local cols = 6
-        local kgap = 4
-        local kw = (rw - 10 - kgap * (cols - 1)) / cols
-        for i, char in ipairs(chars) do
-            local keyChar = char
-            local row = math.floor((i - 1) / cols)
-            local col = (i - 1) % cols
-            local x = rx + 5 + col * (kw + kgap)
-            local y = btnY + 45 + row * 34
-            if y + 29 < H - 48 then
-                button(x, y, kw, 29, keyChar, function()
-                    if keyChar == "SPACE" then appendName(" ")
-                    elseif keyChar == "DEL" then saveName = string.sub(saveName, 1, math.max(0, #saveName - 1))
-                    elseif keyChar == "DONE" then nameKeyboard = false
-                    else appendName(keyChar) end
-                end, 0x3c574bff)
-            end
-        end
+        if slot then loadSave(slot.key) else say("Select a save first.", "error") end
+    end, 0x4a7468ff, slots[selectedSave] == nil, 11)
+    button(rx + (bw + gap) * 3, y, bw, 32, "DELETE", function()
+        if slots[selectedSave] then deleteSave(selectedSave) else say("Select a save first.", "error") end
+    end, 0x80504aff, slots[selectedSave] == nil, 11)
+    y += 42
+    if savePurpose == "save" and nameKeyboard then
+        local kbH = UI.h - 64 - y
+        drawKeyboard(rx, y, rw, kbH)
+    elseif savePurpose == "save" then
+        drawFit("Tap EDIT NAME to rename this save. A physical keyboard works too.", rx + 4, y + 6, rw - 8, 10, PAL.dim, 9)
     end
-    button(42, H - 58, 122, 32, "BACK", function()
+    button(36, UI.h - 52, 122, 32, "BACK", function()
         nameKeyboard = false
         screen = returnScreen
-    end, 0x3e6650ff)
+    end, 0x3f6a52ff, false, 11)
 end
 
+-- ============================================================================
+-- INPUT
+-- ============================================================================
 local function handleWorldTap(sx, sy)
     local gx, gy = tileAtScreen(sx, sy)
     if not tileInside(gx, gy) then return end
     local b = atTile(gx, gy)
     if currentTool == "build" then
         if moveBuildingId then return end
-        placeBuilding(selectedBuild, gx, gy)
+        if countInventory(selectedBuild) <= 0 then
+            say("No " .. def(selectedBuild).name .. " in inventory. Buy more in SHOP.", "error")
+            return
+        end
+        if quickPlace then
+            local ox, oy = pendingOrigin(gx, gy)
+            placeBuilding(selectedBuild, ox, oy)
+            return
+        end
+        if pendingPlace then
+            local ox, oy, w, h = pendingOrigin(pendingPlace.tx, pendingPlace.ty)
+            if gx >= ox and gx < ox + w and gy >= oy and gy < oy + h then
+                confirmPlacement()
+                return
+            end
+        end
+        pendingPlace = { tx = gx, ty = gy }
+        sfx("ui_click", { volume = 0.3, bus = "ui" })
     elseif currentTool == "delete" then
-        if not b then say("Nothing to remove here.") return end
+        if not b then say("Nothing to remove here.", "error") return end
         for i, candidate in ipairs(buildings) do
             if candidate.id == b.id then table.remove(buildings, i) break end
         end
@@ -1737,9 +2381,10 @@ local function handleWorldTap(sx, sy)
         rebuildLookup()
         if selectedBuilding == b.id then selectedBuilding = nil end
         if moveBuildingId == b.id then moveBuildingId = nil end
-        say(def(b.type).name .. " returned to inventory")
+        sfx("delete", { volume = 0.5 })
+        say(def(b.type).name .. " returned to inventory", "quiet")
     elseif currentTool == "wire" then
-        if not b then say("Tap a building to connect.") return end
+        if not b then say("Tap a building to connect.", "error") return end
         if not wireStart then
             wireStart = b.id
             say("Select the second building")
@@ -1751,7 +2396,7 @@ local function handleWorldTap(sx, sy)
                 local ax, ay = buildingCenter(first)
                 local bx, by = buildingCenter(b)
                 local distance = (math.abs(ax - bx) + math.abs(ay - by)) / TILE
-                if distance > 24 then say("Cable range is 24 tiles.")
+                if distance > 24 then say("Cable range is 24 tiles.", "error")
                 else
                     local existingIndex = nil
                     for wi, wire in ipairs(wires) do
@@ -1759,11 +2404,13 @@ local function handleWorldTap(sx, sy)
                     end
                     if existingIndex then
                         table.remove(wires, existingIndex)
-                        say("Cable disconnected.")
+                        sfx("wire_cut", { volume = 0.5 })
+                        say("Cable disconnected.", "quiet")
                     else
                         local cableEfficiency = clamp(0.995 - distance * 0.0004, 0.90, 0.995)
                         wires[#wires + 1] = { a = first.id, b = b.id, maxW = 1800, efficiency = cableEfficiency, lastW = 0 }
-                        say("Grid cable connected (1.8 kW; long runs lose more power).")
+                        sfx("wire", { volume = 0.5 })
+                        say("Grid cable connected (1.8 kW; long runs lose more power).", "quiet")
                     end
                 end
             end
@@ -1792,9 +2439,10 @@ local function handleWorldTap(sx, sy)
                     rebuildLookup()
                     selectedBuilding = moving.id
                     moveBuildingId = nil
-                    say("Building repositioned with its full footprint.")
+                    sfx("build", { volume = 0.4, pitch = 1.15 })
+                    say("Building repositioned with its full footprint.", "quiet")
                 else
-                    say(reason == "outside map" and "The full footprint must fit inside the map." or "The destination footprint is occupied.")
+                    say(reason == "outside map" and "The full footprint must fit inside the map." or "The destination footprint is occupied.", "error")
                 end
             end
         elseif b then
@@ -1809,13 +2457,30 @@ end
 
 local game = {}
 
+local function loadSmooth(path)
+    -- cloud shadows need smooth scaling; fall back to the default filter if unsupported
+    local ok, result = pcall(gfx.image, path, "linear")
+    if ok and result then return result end
+    return loadImage(path)
+end
+
 function game.load()
-    W, H = gfx.size()
+    computeUI()
     grass = {
         loadImage("spr/grass_1.png"),
         loadImage("spr/grass_2.png"),
         loadImage("spr/grass_3.png"),
         loadImage("spr/grass_4.png"),
+    }
+    decorImages = {}
+    for _, name in ipairs({ "deco_tuft_1", "deco_tuft_2", "deco_tuft_3", "deco_flower_white", "deco_flower_yellow",
+        "deco_flower_pink", "deco_tuft_1", "deco_tuft_2", "deco_stones" }) do
+        local image = loadImage("spr/" .. name .. ".png")
+        if image then decorImages[#decorImages + 1] = image end
+    end
+    cloudLayers = {
+        { image = loadSmooth("spr/cloud_shadow_1.png"), size = 1536, vx = 11, vy = 4.2, ox = 120, oy = 340, strength = 1.0 },
+        { image = loadSmooth("spr/cloud_shadow_2.png"), size = 2304, vx = 6.5, vy = 2.4, ox = 900, oy = 150, strength = 0.85 },
     }
     buildingTextures = {}
     for _, definition in ipairs(BUILDINGS) do
@@ -1828,38 +2493,33 @@ function game.load()
         end
         buildingTextures[definition.id] = loaded
     end
-    sounds.click = loadSound("snd/ui_click.wav")
-    sounds.build = loadSound("snd/build.wav")
-    sounds.cash = loadSound("snd/cash.wav")
-    local ok, shader = pcall(gfx.shader, [[
-fn effect(c: vec4<f32>, f: Frag) -> vec4<f32> {
-    let p = f.local * vec2<f32>(11.0, 8.0);
-    let field = sin(p.x * 1.20 + f.time * 0.035)
-              + cos(p.y * 1.55 - f.time * 0.023)
-              + sin((p.x + p.y) * 0.72 + f.time * 0.018);
-    let cloud = smoothstep(0.35, 1.75, field);
-    let bloomDistance = distance(f.local, vec2<f32>(0.16, 0.12));
-    let bloom = 1.0 - smoothstep(0.08, 0.72, bloomDistance);
-    let alpha = cloud * 0.22 + bloom * 0.12;
-    let shade = mix(vec3<f32>(0.07, 0.12, 0.08), vec3<f32>(1.0, 0.83, 0.52), bloom);
-    return vec4<f32>(shade, alpha);
-}
-]])
-    if ok then shaderClouds = shader else log.warn("cloud shader unavailable: " .. tostring(shader)) end
+    for _, name in ipairs({ "ui_click", "build", "cash", "delete", "error", "wire", "wire_cut", "research", "upgrade", "buy", "power_low" }) do
+        sounds[name] = loadSound("snd/" .. name .. ".wav")
+    end
+    sounds.click = sounds.ui_click
     pcall(function() bgm = Audio.play_music("mus/bgm_normal.wav", { volume = 0.38, fade = 1.5, loop = true }) end)
     refreshSlots()
     saveName = "My Factory"
 end
 
 function game.resize()
-    W, H = gfx.size()
+    computeUI()
     clampCamera()
+end
+
+local function pointerToUI(x, y)
+    return x / UI.s, y / UI.s
 end
 
 function game.pointer(phase, id, x, y)
     if phase == "down" then
         pointers[id] = { x = x, y = y }
-        if hitButton(x, y) then
+        local ux, uy = pointerToUI(x, y)
+        if hitButton(ux, uy) then
+            gesture = nil
+            return
+        end
+        if screen == "game" and insideBlocker(ux, uy) then
             gesture = nil
             return
         end
@@ -1918,6 +2578,7 @@ function game.pointer(phase, id, x, y)
             handleWorldTap(x, y)
         end
         pointers[id] = nil
+        delHold = nil
         local count = 0
         for _ in pairs(pointers) do count += 1 end
         if count < 2 then pinchDistance, pinchCenter = nil, nil end
@@ -1925,35 +2586,50 @@ function game.pointer(phase, id, x, y)
     end
 end
 
+local function isBackspace(name)
+    return name == "backspace" or name == "bksp" or name == "delete"
+end
+
 function game.key(name, down)
+    if isBackspace(name) and not down then delHold = nil end
     if not down then return end
-    if screen == "saves" and nameKeyboard then
-        if name == "backspace" then
-            saveName = string.sub(saveName, 1, math.max(0, #saveName - 1))
+    if screen == "saves" and savePurpose == "save" and nameKeyboard then
+        if isBackspace(name) then
+            backspaceName()
         elseif name == "space" then
             appendName(" ")
-        elseif name == "enter" then
+        elseif name == "enter" or name == "return" then
+            nameKeyboard = false
+        elseif name == "minus" or name == "-" then
+            appendName("-")
+        elseif name == "underscore" or name == "_" then
+            appendName("_")
+        elseif name == "escape" then
             nameKeyboard = false
         elseif string.match(name, "^[a-z0-9]$") then
             appendName(name)
+        elseif string.match(name, "^[A-Z]$") then
+            appendName(string.lower(name))
         end
         return
     end
     if name == "escape" then
-        if screen == "game" then saveFactory("Autosave", true); screen = "menu"
+        if screen == "game" and pendingPlace then pendingPlace = nil
+        elseif screen == "game" then saveFactory("Autosave", true); screen = "menu"
         elseif screen == "menu" then engine.quit()
         else screen = if screen == "saves" then returnScreen else "game" end
     elseif screen == "game" then
-        if name == "b" then currentTool = "build"
-        elseif name == "d" then currentTool = "delete"
-        elseif name == "w" then currentTool = "wire"
-        elseif name == "e" then currentTool = "edit"
-        elseif name == "i" then currentTool = "inspect"
+        if name == "b" then currentTool = "build"; pendingPlace = nil
+        elseif name == "d" then currentTool = "delete"; pendingPlace = nil
+        elseif name == "w" then currentTool = "wire"; pendingPlace = nil
+        elseif name == "e" then currentTool = "edit"; pendingPlace = nil
+        elseif name == "i" then currentTool = "inspect"; pendingPlace = nil
+        elseif name == "enter" or name == "return" then confirmPlacement()
         elseif name == "g" then returnScreen = "game"; screen = "power"
         elseif name == "r" then
             if currentTool == "build" then
                 buildRotation = (buildRotation + 1) % 4
-                say("Build rotation: " .. ({ "East", "South", "West", "North" })[buildRotation + 1]
+                say("Facing " .. ({ "East", "South", "West", "North" })[buildRotation + 1]
                     .. " / " .. sizeLabel(def(selectedBuild), buildRotation))
             else
                 rotateSelected(1)
@@ -1973,8 +2649,26 @@ function game.update(dt)
     dt = math.min(dt, 0.1)
     clock += dt
     if toast.time > 0 then toast.time = math.max(0, toast.time - dt) end
+    if delHold then
+        -- hold the on-screen BACKSPACE key to erase continuously
+        delHold.t += dt
+        if delHold.t > 0.42 then
+            delHold.rate += dt
+            while delHold.rate >= 0.055 do
+                delHold.rate -= 0.055
+                backspaceName()
+            end
+        end
+    end
+    if powerWarnCooldown > 0 then powerWarnCooldown -= dt end
     if screen == "game" or screen == "power" then
         updateFactory(dt)
+        local brownout = powerSummary.demandW > 0 and powerSummary.servedW < powerSummary.demandW * 0.97
+        if brownout and not wasBrownout and powerWarnCooldown <= 0 then
+            sfx("power_low", { volume = 0.35 })
+            powerWarnCooldown = 25
+        end
+        wasBrownout = brownout
         autosaveTimer += dt
         if autosaveTimer >= 30 then
             autosaveTimer = 0
@@ -1991,29 +2685,35 @@ function game.update(dt)
 end
 
 function game.draw()
+    computeUI()
     uiButtons = {}
+    uiBlockers = {}
     if screen == "menu" then
-        gfx.clear(0x0d1918ff)
         drawMenu()
     elseif screen == "game" then
         drawGame()
-    elseif screen == "shop" then
-        gfx.clear(0x0d1918ff)
-        drawShop()
-    elseif screen == "power" then
-        gfx.clear(0x0d1918ff)
-        drawPowerDashboard()
-    elseif screen == "research" then
-        gfx.clear(0x0d1918ff)
-        drawResearch()
-    elseif screen == "saves" then
-        gfx.clear(0x0d1918ff)
-        drawSaveScreen()
+    else
+        gfx.camera(UI.w * 0.5, UI.h * 0.5, UI.s)
+        if screen == "shop" then
+            drawShop()
+        elseif screen == "power" then
+            drawPowerDashboard()
+        elseif screen == "research" then
+            drawResearch()
+        elseif screen == "saves" then
+            drawSaveScreen()
+        end
+        gfx.camera_reset()
     end
     if toast.time > 0 and screen ~= "game" then
-        local tw = gfx.measure(toast.text, 8)
-        panel((W - tw - 24) * 0.5, H - 42, tw + 24, 25, 0x14251ff0)
-        drawText(toast.text, (W - tw) * 0.5, H - 34, 8, 0xf3f4eaff)
+        gfx.camera(UI.w * 0.5, UI.h * 0.5, UI.s)
+        local a = clamp(toast.time / 0.35, 0, 1)
+        local text, size = fitText(toast.text, math.max(160, UI.w - 460), 11, 9)
+        local tw = textW(text, size)
+        local px, py = (UI.w - tw - 28) * 0.5, UI.h - 50
+        panel(px, py, tw + 28, 28, withAlpha(0x14281fff, 0.96 * a), withAlpha(PAL.border, a), true)
+        drawText(text, px + 14, py + (28 - lineH(size)) * 0.5, size, withAlpha(0xf5f6ecff, a))
+        gfx.camera_reset()
     end
 end
 
