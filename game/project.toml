@@ -2,7 +2,7 @@
 [app]
 name = "Factory Frontier"
 id = "factoryfrontier"
-version = "1.3.1"
+version = "1.3.2"
 company = "NicelyTinned"
 description = "A factory builder with item and fluid pipes, directed pole power, and a starter progression."
 
@@ -13,7 +13,7 @@ vsync = true
 
 [android]
 package = "com.nicelytinned.factoryfrontier"
-version_code = 3
+version_code = 5
 min_sdk = 24
 target_sdk = 35
 orientation = "landscape"

@@ -10,7 +10,11 @@ Ordinary buildings use tap-to-preview placement. Item Pipe and Fluid Pipe suppor
 
 ## Textures and procedural art
 
-A definition may provide a PNG texture relative to `game/`, for example `texture = "spr/buildings/my_machine.png"`. The renderer scales textures to the building footprint. Where a texture is absent, it uses procedural colored building art. Pipe bodies and connected elbows are drawn from the live neighboring pipe layout.
+A definition may provide a PNG texture relative to `game/`, for example `texture = "spr/buildings/my_machine.png"`. Directional machines can also provide `textureRotations` for east, south, west and north artwork. Sprites are authored at the native pixel footprint so the visual silhouette matches the occupied tiles. Where a texture is absent, the renderer uses procedural fallback art.
+
+Item and Fluid Pipes use a dedicated 16-sprite connection atlas per channel. Their live neighbour mask selects a cap, straight, elbow, tee or cross sprite each frame. The art is separate for rusty item pipes and blue fluid pipes.
+
+Night lighting is sampled into the terrain and building sprite tints in world space. The camera flashlight follows the camera centre; Lamp Posts add a warm radial field, and Floodlights add a directional fan field. There is no full-screen dark rectangle or large circular glow painted over the finished scene.
 
 ## Port definitions
 

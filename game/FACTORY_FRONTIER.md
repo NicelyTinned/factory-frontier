@@ -1,4 +1,4 @@
-# Factory Frontier 1.3.1
+# Factory Frontier 1.3.2
 
 Factory Frontier is a touch-friendly factory-building sandbox built with Luau and the game runtime API. The world is a 1000 x 1000 grid of 16-pixel tiles.
 
@@ -34,7 +34,7 @@ The starter wind turbine produces enough power for the initial machines under no
 - **INSPECT**: inspect ports, pipe contents, stored fluid, recipes and power state. Moving packets are hidden inside pipes during normal play and are listed only in the inspector.
 - **GRID**: open the live electrical dashboard (`G`).
 - **SHOP**: buy buildings. **RESEARCH**: unlock advanced buildings. **SAVES**: manage named saves.
-- **Flashlight**: use the on-screen toggle or press `F`. At night the world is darker; the camera flashlight brightens the area around the view. Lamp Posts and Floodlights add cosmetic light pools and do not consume power.
+- **Flashlight**: use the on-screen toggle or press `F`. Night is much darker; the camera flashlight changes the brightness of terrain and building sprites around the camera, rather than drawing a screen overlay. Lamp Posts illuminate nearby ground with a warm radial field; Floodlights illuminate a directional fan. Neither uses grid power.
 - Keyboard shortcuts: `B` build, `D` delete, `W` wire, `E` edit, `I` inspect, `R` rotate, `F` flashlight, arrow keys pan, `Escape` opens the menu.
 
 ## Starter progression
@@ -70,10 +70,12 @@ See `POWER_SYSTEM.md` for the power model and `BUILDING_SYSTEM.md` for ports and
 ## Assets and saves
 
 - `spr/grass_1.png` through `spr/grass_4.png`: 16 x 16 grass variants.
-- `spr/buildings/`: optional building textures. Missing textures use procedural art.
+- `spr/buildings/`: native-footprint pixel-art building sprites with pre-rotated facing variants. Footprints now vary from 1x1 poles/splitters to 4x3 assembly plants; starter machines are deliberately non-square where their design benefits from it.
+- `spr/pipes/item_0.png` through `item_15.png`, and `fluid_0.png` through `fluid_15.png`: every connection mask for both pipe types, including straight, corner and junction shapes.
+- Night lighting is sampled in world coordinates and applied directly to terrain and building sprite tints.
 - `spr/deco_*.png`, `spr/cloud_shadow_*.png`: meadow decorations and cloud-shadow textures.
 - `mus/bgm_normal.wav`: looping background music.
 - `snd/*.wav`: UI and gameplay sound effects. Missing sound files are ignored.
-- `tools/`: scripts that regenerate the original generated sprites and sound effects.
+- `tools/generate_sprites.py`: Pillow source for the building, pipe and light sprite families. Run it from any Python environment with Pillow installed. Existing sound generation tools remain unchanged.
 
-New saves use payload version 4. Older saves migrate conveyors, turbo belts and the previous item pipe into Item Pipe MK1; old extractors become Iron Extractor MK1; sellers and labs become Van Depot and Research Center. Old ore-extractor saves receive Metalworks access so their migrated machines remain usable. Old power links are oriented away from available generators/batteries where possible; links beyond the new source reach are removed and should be rebuilt through poles.
+New saves use payload version 4. Older saves migrate conveyors, turbo belts and the previous item pipe into Item Pipe MK1; old extractors become Iron Extractor MK1; sellers and labs become Van Depot and Research Center. Old ore-extractor saves receive Metalworks access so their migrated machines remain usable. Old power links are oriented away from available generators/batteries where possible; links beyond the new source reach are removed and should be rebuilt through poles. Because several starter building footprints grew in 1.3.2, buildings in tightly packed 1.3.1 saves may overlap after loading; use EDIT to move any affected building to a clear footprint.

@@ -1368,18 +1368,55 @@ local function drawTerrain(cx, cy, zoom)
     local cols = maxX - minX + 1
     local patchy = zoom >= 0.5
 
-    -- pass 1: pick a variant and a gentle meadow tint per tile
+    -- pass 1: pick a variant and calculate per-tile illumination. Lights change
+    -- the actual terrain tint in world space instead of painting big circles over it.
     local idx = 0
+    local night = if screen == "game" then clamp(1 - solarFactor() * 1.25, 0, 1) else 0
+    local activeLights = if screen == "game" then buildingTextures.__activeLights or {} else {}
+    local flashlightRadius = 228 / math.max(zoom, 0.35)
     for gy = minY, maxY do
         for gx = minX, maxX do
             idx += 1
             tileVariant[idx] = math.abs(gx * 73856093 + gy * 19349663) % 4 + 1
+            local baseTint = grassTints[3]
             if patchy then
                 local n = valueNoise(gx, gy, 11) * 0.65 + valueNoise(gx, gy, 4) * 0.35
-                tileTint[idx] = grassTints[clamp(math.floor(n * 6) + 1, 1, 6)]
-            else
-                tileTint[idx] = grassTints[3]
+                baseTint = grassTints[clamp(math.floor(n * 6) + 1, 1, 6)]
             end
+            local wx, wy = (gx + 0.5) * TILE, (gy + 0.5) * TILE
+            local warmLight, coolLight = 0, 0
+            if flashlightEnabled and night > 0.01 then
+                local fx, fy = (wx - camera.x) / flashlightRadius, (wy - camera.y) / flashlightRadius
+                local fall = math.max(0, 1 - math.sqrt(fx * fx + fy * fy))
+                coolLight += 0.78 * fall * fall
+            end
+            for _, source in ipairs(activeLights) do
+                local dx, dy = wx - source.x, wy - source.y
+                if source.spot then
+                    local along = dx * source.dx + dy * source.dy
+                    local across = math.abs(dx * source.dy - dy * source.dx)
+                    local spread = TILE * 1.25 + math.max(0, along) * 0.48
+                    if along > 0 and along < source.radius and across < spread then
+                        local fall = (1 - along / source.radius) * (1 - across / spread)
+                        coolLight += source.strength * fall * fall
+                    end
+                else
+                    local dist = math.sqrt(dx * dx + dy * dy)
+                    if dist < source.radius then
+                        local fall = 1 - dist / source.radius
+                        warmLight += source.strength * fall * fall
+                    end
+                end
+            end
+            local ambient = 1 - night * 0.89
+            local brightness = clamp(ambient + night * (warmLight + coolLight), 0.07, 1)
+            local baseR = math.floor(baseTint / 16777216) % 256
+            local baseG = math.floor(baseTint / 65536) % 256
+            local baseB = math.floor(baseTint / 256) % 256
+            local rr = math.floor(clamp(baseR * brightness + night * (warmLight * 30 + coolLight * 5), 0, 255))
+            local gg = math.floor(clamp(baseG * brightness + night * (warmLight * 15 + coolLight * 18), 0, 255))
+            local bb = math.floor(clamp(baseB * brightness + night * (coolLight * 36 - warmLight * 8), 0, 255))
+            tileTint[idx] = rr * 16777216 + gg * 65536 + bb * 256 + 255
         end
     end
     -- pass 2: one run per grass texture (lets the renderer batch each texture)
@@ -1406,7 +1443,8 @@ local function drawTerrain(cx, cy, zoom)
                 local h = tileHash(gx, gy)
                 if h < 0.075 and not atTile(gx, gy) then
                     local image = decorImages[math.floor(h / 0.075 * #decorImages) % #decorImages + 1]
-                    if image then gfx.sprite(image, gx * TILE, gy * TILE, TILE, TILE, 0xffffffff) end
+                    local i = (gy - minY) * cols + (gx - minX) + 1
+                    if image then gfx.sprite(image, gx * TILE, gy * TILE, TILE, TILE, tileTint[i]) end
                 end
             end
         end
@@ -1509,11 +1547,46 @@ local function drawBuilding(b)
     local power = d.power or {}
     local ratio = if (power.demandW or 0) > 0 then (b.powerRatio or 0) else 1
     local detailed = camera.zoom > 0.5
+    local sceneNight = if screen == "game" then clamp(1 - solarFactor() * 1.25, 0, 1) else 0
+    local spriteTint = 0xffffffff
+    if sceneNight > 0.01 then
+        local wx, wy = buildingCenter(b)
+        local warmLight, coolLight = 0, 0
+        local flashRadius = 228 / math.max(camera.zoom, 0.35)
+        if flashlightEnabled then
+            local fx, fy = (wx - camera.x) / flashRadius, (wy - camera.y) / flashRadius
+            local fall = math.max(0, 1 - math.sqrt(fx * fx + fy * fy))
+            coolLight += 0.78 * fall * fall
+        end
+        for _, source in ipairs(buildingTextures.__activeLights or {}) do
+            local dx, dy = wx - source.x, wy - source.y
+            if source.spot then
+                local along = dx * source.dx + dy * source.dy
+                local across = math.abs(dx * source.dy - dy * source.dx)
+                local spread = TILE * 1.25 + math.max(0, along) * 0.48
+                if along > 0 and along < source.radius and across < spread then
+                    local fall = (1 - along / source.radius) * (1 - across / spread)
+                    coolLight += source.strength * fall * fall
+                end
+            else
+                local dist = math.sqrt(dx * dx + dy * dy)
+                if dist < source.radius then
+                    local fall = 1 - dist / source.radius
+                    warmLight += source.strength * fall * fall
+                end
+            end
+        end
+        local brightness = clamp(1 - sceneNight * 0.89 + sceneNight * (warmLight + coolLight), 0.07, 1)
+        local rr = math.floor(clamp(255 * brightness + sceneNight * (warmLight * 30 + coolLight * 5), 0, 255))
+        local gg = math.floor(clamp(255 * brightness + sceneNight * (warmLight * 15 + coolLight * 18), 0, 255))
+        local bb = math.floor(clamp(255 * brightness + sceneNight * (coolLight * 36 - warmLight * 8), 0, 255))
+        spriteTint = rr * 16777216 + gg * 65536 + bb * 256 + 255
+    end
 
     if texture then
-        gfx.sprite(texture, x, y, pixelW, pixelH, 0xffffffff)
-    else
-        -- procedural fallback art (used only when a texture file is missing)
+        gfx.sprite(texture, x, y, pixelW, pixelH, spriteTint)
+    elseif machine ~= "pipe" then
+        -- Procedural fallback art is reserved for definitions without real sprite assets.
         gfx.rrect(x + 2, y + 4, pixelW - 4, pixelH - 4, 6, 0x13251d99)
         gfx.rrect(x + 2, y + 1, pixelW - 4, pixelH - 4, 6, d.color)
         gfx.rrect(x + 5, y + 4, pixelW - 10, 5, 2, 0xffffff38)
@@ -1524,11 +1597,11 @@ local function drawBuilding(b)
         end
     end
 
-    -- Pipes are drawn as connected elbows/crosses, based on their live neighbors.
+    -- Pipe sprites are indexed by the live four-way connection mask, so corners,
+    -- straights, tees and crosses are individual pixel-art tiles rather than line overlays.
     if machine == "pipe" then
         local channel = d.channel or "item"
-        local pipeColor = if channel == "fluid" then 0x69c0d8ff else 0xb48a63ff
-        local cx, cy = x + TILE * 0.5, y + TILE * 0.5
+        local mask = 0
         for side = 0, 3 do
             local dx, dy = directionDelta(side)
             local nx, ny = b.gx + dx, b.gy + dy
@@ -1540,33 +1613,44 @@ local function drawBuilding(b)
                     or (portAt(b, b.gx, b.gy, "input", side, nil, channel)
                     and portAt(neighbor, nx, ny, "output", (side + 2) % 4, nil, channel))
             end
-            if connected then
-                gfx.line(cx, cy, cx + dx * 8, cy + dy * 8, 6, 0x242b2aff)
-                gfx.line(cx, cy, cx + dx * 8, cy + dy * 8, 3.5, pipeColor)
-            end
+            if connected then mask += 2 ^ side end
         end
-        gfx.circle(cx, cy, 4.2, 0x242b2aff)
-        gfx.circle(cx, cy, 2.6, pipeColor)
-    elseif machine == "light" then
+        local pipeTexture = buildingTextures["__pipe_" .. channel .. "_" .. tostring(mask)]
+        if pipeTexture then
+            gfx.sprite(pipeTexture, x, y, pixelW, pixelH, spriteTint)
+        else
+            local pipeColor = if channel == "fluid" then 0x69c0d8ff else 0xb48a63ff
+            local cx, cy = x + TILE * 0.5, y + TILE * 0.5
+            for side = 0, 3 do
+                if math.floor(mask / (2 ^ side)) % 2 == 1 then
+                    local dx, dy = directionDelta(side)
+                    gfx.line(cx, cy, cx + dx * 8, cy + dy * 8, 6, 0x242b2aff)
+                    gfx.line(cx, cy, cx + dx * 8, cy + dy * 8, 3.5, pipeColor)
+                end
+            end
+            gfx.circle(cx, cy, 4.2, 0x242b2aff)
+            gfx.circle(cx, cy, 2.6, pipeColor)
+        end
+    elseif machine == "light" and not texture then
         gfx.circle(x + TILE * 0.5, y + TILE * 0.5, 4.5, 0x2b302cff)
         gfx.circle(x + TILE * 0.5, y + TILE * 0.5, 2.5, d.lightColor or 0xffd18aff)
         gfx.line(x + TILE * 0.5, y + 3, x + TILE * 0.5, y + TILE - 3, 2, 0xc5b88cff)
-    elseif machine == "pole" then
+    elseif machine == "pole" and not texture then
         gfx.rect(x + 7, y + 4, 2, 11, 0x5b4935ff)
         gfx.line(x + 3, y + 6, x + 13, y + 6, 2, 0xd9bd86ff)
         gfx.circle(x + 8, y + 6, 2.0, 0xe7c77bff)
-    elseif machine == "producer" and b.type == "coal_extractor" and detailed then
+    elseif machine == "producer" and b.type == "coal_extractor" and detailed and not texture then
         gfx.rrect(x + 8, y + 10, pixelW - 16, pixelH - 18, 4, 0x51473dff)
         gfx.rect(x + 12, y + 13, pixelW - 24, 4, 0xc18a56ff)
         gfx.circle(x + pixelW * 0.5, y + pixelH * 0.56, 6, 0x302d2aff)
         gfx.circle(x + pixelW * 0.5, y + pixelH * 0.56, 3.5, 0x8e8170ff)
-    elseif machine == "seller" and detailed then
+    elseif machine == "seller" and detailed and not texture then
         gfx.rrect(x + 8, y + 13, pixelW - 16, pixelH - 22, 4, 0x273b36ff)
         gfx.rrect(x + 11, y + 9, pixelW - 22, 13, 3, 0xd4ddd0ff)
         gfx.rect(x + 14, y + 12, 7, 6, 0x79a6a4ff)
         gfx.circle(x + 14, y + pixelH - 7, 3.2, 0x202b2aff)
         gfx.circle(x + pixelW - 14, y + pixelH - 7, 3.2, 0x202b2aff)
-    elseif machine == "lab" and detailed then
+    elseif machine == "lab" and detailed and not texture then
         gfx.circle(x + pixelW * 0.5, y + pixelH * 0.46, 7, 0x373c64ff)
         gfx.circle(x + pixelW * 0.5, y + pixelH * 0.46, 4, 0xa9a6eeff)
         gfx.ring(x + pixelW * 0.5, y + pixelH * 0.46, 9, 1.2, 0xc8c5ffff)
@@ -1600,8 +1684,7 @@ local function drawBuilding(b)
         end
     elseif machine == "generator" and detailed then
         if power.wind then
-            local hubX, hubY = x + pixelW * 0.5, y + pixelH * 0.34
-            gfx.line(hubX, hubY + 2, hubX - 2, y + pixelH - 3, 2.4, 0x777f78ff)
+            local hubX, hubY = x + pixelW * 0.5, y + pixelH * 0.5
             local angle = clock * (0.9 + powerOutputFor(b, 0) / 900)
             for blade = 0, 2 do
                 local a = angle + blade * math.pi * 2 / 3
@@ -1785,27 +1868,30 @@ local function drawPipeDragPreview()
     gfx.circle(endX, endY, 5, previewColor)
 end
 
-local function drawBuildingLights(night)
+local function drawGameWorld()
+    -- Prepare only nearby lamps once per frame. Terrain and building sprites sample
+    -- these world-space sources directly, so lighting follows the map and camera.
+    local halfW, halfH = W / camera.zoom * 0.5, H / camera.zoom * 0.5
+    local viewLeft, viewTop = camera.x - halfW, camera.y - halfH
+    local viewRight, viewBottom = camera.x + halfW, camera.y + halfH
+    buildingTextures.__activeLights = {}
     for _, building in ipairs(buildings) do
         local definition = def(building.type)
         if definition.machine == "light" then
             local wx, wy = buildingCenter(building)
-            local sx = (wx - camera.x) * camera.zoom + W * 0.5
-            local sy = (wy - camera.y) * camera.zoom + H * 0.5
-            local radius = math.max(8, (definition.lightRadius or 5) * TILE * camera.zoom)
-            if sx + radius > 0 and sy + radius > 0 and sx - radius < W and sy - radius < H then
-                local color = definition.lightColor or 0xffd18aff
-                gfx.circle(sx, sy, radius, withAlpha(color, night * 0.10))
-                gfx.circle(sx, sy, radius * 0.62, withAlpha(color, night * 0.18))
-                gfx.circle(sx, sy, radius * 0.28, withAlpha(color, night * 0.28))
+            local radius = (definition.lightRadius or 5) * TILE * 1.55
+            if wx + radius > viewLeft and wx - radius < viewRight
+                and wy + radius > viewTop and wy - radius < viewBottom then
+                local dx, dy = directionDelta(building.dir or 0)
+                buildingTextures.__activeLights[#buildingTextures.__activeLights + 1] = {
+                    x = wx, y = wy, radius = radius,
+                    strength = if building.type == "floodlight" then 1.12 else 0.94,
+                    spot = building.type == "floodlight", dx = dx, dy = dy,
+                }
             end
         end
     end
-end
-
-local function drawGameWorld()
     gfx.camera(camera.x, camera.y, camera.zoom)
-    local halfW, halfH = W / camera.zoom * 0.5, H / camera.zoom * 0.5
     local left, top = camera.x - halfW, camera.y - halfH
     drawTerrain(camera.x, camera.y, camera.zoom)
     for _, b in ipairs(buildings) do drawBuildingShadow(b) end
@@ -1826,20 +1912,8 @@ local function drawGameWorld()
     end
     drawCloudShadows(left, top, camera.x + halfW, camera.y + halfH)
     gfx.camera_reset()
-    -- Night is intentionally darker. The camera flashlight and cosmetic lamps
-    -- add local light after the world has been darkened.
-    local night = clamp(1 - solarFactor() * 1.25, 0, 1)
-    if night > 0.02 then
-        gfx.rect(0, 0, W, H, withAlpha(0x020817ff, night * 0.78))
-        if flashlightEnabled then
-            local cx, cy = W * 0.5, H * 0.5
-            gfx.circle(cx, cy, 218, withAlpha(0x8da9c4ff, night * 0.12))
-            gfx.circle(cx, cy, 154, withAlpha(0xa9c4d6ff, night * 0.19))
-            gfx.circle(cx, cy, 94, withAlpha(0xd1dfdcff, night * 0.27))
-            gfx.circle(cx, cy, 42, withAlpha(0xf3f1ddff, night * 0.34))
-        end
-        drawBuildingLights(night)
-    end
+    -- Night is handled by the terrain/building tint pass, not a full-screen overlay.
+    -- The flashlight and placed lights therefore brighten the map itself.
 end
 
 -- ============================================================================
@@ -2247,11 +2321,11 @@ end
 
 local DIORAMA = {
     { "coal_extractor", 0, 2 },
-    { "item_pipe", 2, 2 }, { "item_pipe", 3, 2 }, { "van_depot", 4, 2 },
+    { "item_pipe", 3, 2 }, { "item_pipe", 4, 2 }, { "van_depot", 5, 2 },
     { "research_center", 8, 2 },
     { "wind_turbine", 3, -1 }, { "electric_pole", 1, 0 }, { "electric_pole", 7, 0 },
     { "lamp_post", 10, 0 }, { "floodlight", 12, 0 },
-    { "fluid_pipe", 10, 4 }, { "fluid_pipe", 11, 4 }, { "water_tank", 12, 3 },
+    { "fluid_pipe", 10, 5 }, { "fluid_pipe", 11, 5 }, { "water_tank", 12, 4 },
 }
 
 local function drawDiorama()
@@ -2263,8 +2337,8 @@ local function drawDiorama()
     gfx.camera(cx, cy, zoom)
     drawTerrain(cx, cy, zoom)
 
-    -- Draw the same procedural building art used in the live factory, against
-    -- an isolated tile lookup so this menu scene cannot connect to a saved map.
+    -- Draw the same footprint-accurate building sprites used in the live factory,
+    -- against an isolated lookup so this menu scene cannot connect to a saved map.
     local oldLookup, oldSelection, oldTool = buildingAt, selectedBuilding, currentTool
     buildingAt = {}
     selectedBuilding, currentTool = nil, "build"
@@ -2894,6 +2968,11 @@ function game.load()
             if path then loaded[facing] = loadImage(path) end
         end
         buildingTextures[definition.id] = loaded
+    end
+    -- Direction-mask pipe artwork: 0..15 covers caps, straights, elbows, tees and crosses.
+    for mask = 0, 15 do
+        buildingTextures["__pipe_item_" .. tostring(mask)] = loadImage("spr/pipes/item_" .. tostring(mask) .. ".png")
+        buildingTextures["__pipe_fluid_" .. tostring(mask)] = loadImage("spr/pipes/fluid_" .. tostring(mask) .. ".png")
     end
     for _, name in ipairs({ "ui_click", "build", "cash", "delete", "error", "wire", "wire_cut", "research", "upgrade", "buy", "power_low" }) do
         sounds[name] = loadSound("snd/" .. name .. ".wav")

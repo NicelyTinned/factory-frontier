@@ -82,3 +82,23 @@ The project source has been checked for delimiter/string balance, catalogue ID u
 - Removed the former runtime-vendor name from project-facing documentation.
 
 The source now has 200 or fewer top-level local declarations. Static source, configuration, and archive checks are included with this delivery; a live runtime launch could not be performed because the game runtime/compiler is not installed in this workspace.
+
+
+# Factory Frontier 1.3.2 changes (world lighting and sprite art)
+
+**Lighting**
+- Removed the full-screen night rectangle and the large circular light overlays.
+- Night darkness is now applied directly to terrain and building sprite tint values, with an ambient brightness floor of roughly 11% at deep night.
+- The camera flashlight brightens terrain and buildings in a camera-centred falloff field. Lamp Posts create warm radial illumination; Floodlights create a directional fan field oriented by their facing.
+- Light source calculations run in world coordinates, so illumination stays attached to lamps while the camera pans and zooms.
+
+**Building and pipe art**
+- Added 16 native-footprint pixel-art building sprite families, with four pre-rotated facing variants for each family.
+- Added 16 connection-mask sprites for each pipe channel (32 total), selected at runtime to show caps, straights, elbows, tees and crosses.
+- Gave the main starter and research buildings varied footprints: 3x2 extractors/depot/research center, 2x3 wind turbine, 2x1 smelter/pump, 1x2 water tank, compact 1x1 pole/lights/splitter, plus existing larger production plants.
+- Added `tools/generate_sprites.py`, the Pillow source used to generate the sprite families.
+
+**Metadata**
+- Updated the project version to 1.3.2 and Android version code to 5 so Android accepts it as an upgrade. The publisher remains NicelyTinned.
+
+Static source/configuration and asset checks are recorded with this delivery. The game runtime/compiler is not installed in this workspace, so a live in-engine test remains unavailable.
