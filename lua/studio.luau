@@ -46,7 +46,7 @@ function Studio:GetService(name)
 	return service
 end
 
-function Studio:new(class_name, properties, parent)
+function Studio:create(class_name, properties, parent)
 	local object = Instance.new(class_name, properties)
 	if parent then object.Parent = parent end
 	return object
