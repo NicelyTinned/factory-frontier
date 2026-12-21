@@ -2,7 +2,7 @@
 //! back synchronously); GPU upload is deferred until the renderer drains
 //! [`Assets::take_pending`]. This keeps scripts GPU-agnostic and headless-safe.
 
-use crate::{gfx::draw::{TEX_FONT, TEX_WHITE}, gfx::font, vfs::Vfs};
+use crate::{gfx::{draw::{TEX_FONT, TEX_WHITE}, font::{self, RasterFont}}, vfs::Vfs};
 use std::{collections::HashMap, io::Cursor};
 
 pub struct TextureData {
@@ -35,6 +35,8 @@ pub enum TexOp {
 pub struct Assets {
     infos: Vec<(u32, u32, TexKind)>,
     by_path: HashMap<(String, bool), u32>,
+    font_by_path: HashMap<String, u32>,
+    fonts: Vec<RasterFont>,
     pending: Vec<TexOp>,
     /// Largest texture side the GPU supports (set by the platform layer).
     pub max_size: u32,
@@ -48,7 +50,7 @@ impl Default for Assets {
 
 impl Assets {
     pub fn new() -> Self {
-        let mut a = Self { infos: Vec::new(), by_path: HashMap::new(), pending: Vec::new(), max_size: 4096 };
+        let mut a = Self { infos: Vec::new(), by_path: HashMap::new(), font_by_path: HashMap::new(), fonts: Vec::new(), pending: Vec::new(), max_size: 4096 };
         let white = a.register(TextureData { width: 1, height: 1, nearest: true, pixels: vec![255; 4] });
         let font = a.register(font::atlas());
         debug_assert_eq!((white, font), (TEX_WHITE, TEX_FONT));
@@ -128,6 +130,26 @@ impl Assets {
         Ok((id, w, h))
     }
 
+    /// Loads and rasterizes a TrueType/OpenType font, or returns its cached id.
+    pub fn load_font(&mut self, vfs: &Vfs, path: &str) -> Result<u32, String> {
+        if let Some(&id) = self.font_by_path.get(path) {
+            return Ok(id);
+        }
+        let bytes = vfs.read(path).ok_or_else(|| format!("font not found: {path}"))?;
+        let (data, mut font) = font::rasterize(&bytes).map_err(|e| format!("{path}: {e}"))?;
+        let texture = self.register(data);
+        font.texture = texture;
+        let id = self.fonts.len() as u32;
+        self.fonts.push(font);
+        self.font_by_path.insert(path.to_string(), id);
+        Ok(id)
+    }
+
+    /// Returns a previously loaded font by its script-facing handle.
+    pub fn font(&self, id: u32) -> Option<&RasterFont> {
+        self.fonts.get(id as usize)
+    }
+
     /// Textures decoded since the last call, ready for GPU upload.
     pub fn take_pending(&mut self) -> Vec<TexOp> {
         std::mem::take(&mut self.pending)
@@ -178,6 +200,22 @@ mod tests {
         assert!(matches!(ops[0], TexOp::Create { render_target: true, .. }));
         assert!(matches!(ops[1], TexOp::Create { render_target: false, .. }));
         assert_eq!(ops.len(), 4, "2 creates + 2 valid updates, in call order");
+    }
+
+    #[test]
+    fn loads_and_caches_ttf_fonts() {
+        let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/game/fonts/Lato-Regular.ttf")).to_vec();
+        let vfs = Vfs::memory([("fonts/sample.ttf", bytes)]);
+        let mut a = Assets::new();
+        let first = a.load_font(&vfs, "fonts/sample.ttf").unwrap();
+        let second = a.load_font(&vfs, "fonts/sample.ttf").unwrap();
+        assert_eq!(first, second);
+        let font = a.font(first).unwrap();
+        assert!(font.texture >= 2);
+        assert!(font.glyphs[b'A' as usize].drawable);
+        assert!(font.measure("Hello", 24.0).0 > 0.0);
+        assert!(a.font(first + 1).is_none());
+        assert!(a.load_font(&vfs, "missing.ttf").is_err());
     }
 
     fn encode(w: u32, h: u32, ct: png::ColorType, data: &[u8]) -> Vec<u8> {

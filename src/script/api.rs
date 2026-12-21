@@ -252,6 +252,36 @@ fn gfx(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
         Ok(measure_text(&text, size.unwrap_or(16.0)))
     })?)?;
 
+    // ---- scalable TrueType/OpenType fonts -------------------------------
+    let s = sh.clone();
+    t.set("font", lua.create_function(move |_, path: String| {
+        s.assets.borrow_mut().load_font(&s.vfs, &path)
+            .map_err(|e| mlua::Error::runtime(format!("gfx.font: {e}")))
+    })?)?;
+
+    let s = sh.clone();
+    t.set("text_font", lua.create_function(
+        move |_, (font_id, text, x, y, size, c): (u32, mlua::LuaString, f32, f32, Option<f32>, Option<f64>)| {
+            let text = text.to_str()?;
+            let assets = s.assets.borrow();
+            let font = assets.font(font_id)
+                .ok_or_else(|| rt(format!("gfx.text_font: unknown font {font_id}")))?;
+            s.draw.borrow_mut().text_font(font, &text, x, y, size.unwrap_or(16.0), col(c));
+            Ok(())
+        },
+    )?)?;
+
+    let s = sh.clone();
+    t.set("measure_font", lua.create_function(
+        move |_, (font_id, text, size): (u32, mlua::LuaString, Option<f32>)| {
+            let text = text.to_str()?;
+            let assets = s.assets.borrow();
+            let font = assets.font(font_id)
+                .ok_or_else(|| rt(format!("gfx.measure_font: unknown font {font_id}")))?;
+            Ok(font.measure(&text, size.unwrap_or(16.0)))
+        },
+    )?)?;
+
     // ---- colour helpers --------------------------------------------------
     t.set("rgba", lua.create_function(|_, (r, g, b, a): (f64, f64, f64, Option<f64>)| {
         let q = |v: f64| v.clamp(0.0, 255.0).round() as u32;
@@ -394,7 +424,7 @@ fn input(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
     let s = sh.clone();
     t.set("pointer_count", lua.create_function(move |_, ()| Ok(s.input.borrow().pointers.len()))?)?;
 
-    // input.pointer(i) -> x, y, id   (1-based; nil when out of range)
+    // input.pointer(i) -> x, y, id (1-based; nil when out of range)
     let s = sh.clone();
     t.set("pointer", lua.create_function(move |_, i: usize| {
         let inp = s.input.borrow();
@@ -404,14 +434,51 @@ fn input(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
         })
     })?)?;
 
-    // input.pressed() -> x, y, id  of a pointer that went down this frame
+    // Contact pressure is separate to keep the historical pointer() return shape.
     let s = sh.clone();
-    t.set("pressed", lua.create_function(move |_, ()| {
-        Ok(match s.input.borrow().pressed_pointer {
+    t.set("pressure", lua.create_function(move |_, i: usize| {
+        let inp = s.input.borrow();
+        Ok(i.checked_sub(1).and_then(|i| inp.pointers.get(i)).map(|p| p.pressure))
+    })?)?;
+
+    let s = sh.clone();
+    t.set("pressed_count", lua.create_function(move |_, ()| Ok(s.input.borrow().pressed_pointers.len()))?)?;
+    let s = sh.clone();
+    t.set("released_count", lua.create_function(move |_, ()| Ok(s.input.borrow().released_pointers.len()))?)?;
+
+    // input.pressed([i]) -> x, y, id of a pointer-down edge. Omitted i
+    // keeps the old behavior and returns the most recent pointer-down.
+    let s = sh.clone();
+    t.set("pressed", lua.create_function(move |_, i: Option<usize>| {
+        let inp = s.input.borrow();
+        let p = match i {
+            Some(i) => i.checked_sub(1).and_then(|i| inp.pressed_pointers.get(i)).copied(),
+            None => inp.pressed_pointer,
+        };
+        Ok(match p {
             Some(p) => MultiValue::from_iter([Value::Number(p.x as f64), Value::Number(p.y as f64), Value::Number(p.id as f64)]),
             None => MultiValue::new(),
         })
     })?)?;
+
+    // input.released(i) -> x, y, id of a pointer-up/cancel edge (1-based).
+    let s = sh.clone();
+    t.set("released", lua.create_function(move |_, i: Option<usize>| {
+        let inp = s.input.borrow();
+        let p = match i {
+            Some(i) => i.checked_sub(1).and_then(|i| inp.released_pointers.get(i)).copied(),
+            None => inp.released_pointers.last().copied(),
+        };
+        Ok(match p {
+            Some(p) => MultiValue::from_iter([Value::Number(p.x as f64), Value::Number(p.y as f64), Value::Number(p.id as f64)]),
+            None => MultiValue::new(),
+        })
+    })?)?;
+
+    let s = sh.clone();
+    t.set("pointer_pressed", lua.create_function(move |_, id: u64| Ok(s.input.borrow().pointer_just_pressed(id)))?)?;
+    let s = sh.clone();
+    t.set("pointer_released", lua.create_function(move |_, id: u64| Ok(s.input.borrow().pointer_just_released(id)))?)?;
 
     let s = sh.clone();
     t.set("mouse", lua.create_function(move |_, ()| Ok(s.input.borrow().mouse))?)?;
@@ -428,6 +495,55 @@ fn input(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
     t.set("key", key_fn(lua, sh, InputState::key_held)?)?;
     t.set("key_pressed", key_fn(lua, sh, InputState::key_just_pressed)?)?;
     t.set("key_released", key_fn(lua, sh, InputState::key_just_released)?)?;
+
+    // Virtual keys are a second source, so hardware and touch controls can
+    // hold the same logical key without releasing one another accidentally.
+    let s = sh.clone();
+    t.set("virtual_key", lua.create_function(move |_, (name, down): (String, bool)| {
+        if s.input.borrow_mut().virtual_key_event(&name, down) {
+            Ok(())
+        } else {
+            Err(rt(format!("input.virtual_key: unknown key '{name}'")))
+        }
+    })?)?;
+    let s = sh.clone();
+    t.set("release_virtual_keys", lua.create_function(move |_, ()| {
+        s.input.borrow_mut().release_virtual_keys();
+        Ok(())
+    })?)?;
+
+    // Native IME text input. On Android, text_start shows the software keyboard.
+    let s = sh.clone();
+    t.set("text_start", lua.create_function(move |_, initial: Option<String>| {
+        s.input.borrow_mut().start_text_input(initial.as_deref().unwrap_or(""));
+        Ok(())
+    })?)?;
+    let s = sh.clone();
+    t.set("text_stop", lua.create_function(move |_, ()| {
+        s.input.borrow_mut().stop_text_input();
+        Ok(())
+    })?)?;
+    let s = sh.clone();
+    t.set("text_active", lua.create_function(move |_, ()| Ok(s.input.borrow().text_active))?)?;
+    let s = sh.clone();
+    t.set("text_value", lua.create_function(move |_, ()| Ok(s.input.borrow().text_value.clone()))?)?;
+    let s = sh.clone();
+    t.set("text_preedit", lua.create_function(move |_, ()| Ok(s.input.borrow().text_preedit.clone()))?)?;
+    let s = sh.clone();
+    t.set("text_set", lua.create_function(move |_, value: String| {
+        s.input.borrow_mut().set_text_value(&value);
+        Ok(())
+    })?)?;
+    let s = sh.clone();
+    t.set("text_clear", lua.create_function(move |_, ()| {
+        s.input.borrow_mut().set_text_value("");
+        Ok(())
+    })?)?;
+    let s = sh.clone();
+    t.set("text_backspace", lua.create_function(move |_, ()| {
+        s.input.borrow_mut().text_backspace();
+        Ok(())
+    })?)?;
     Ok(t)
 }
 
@@ -493,6 +609,11 @@ fn engine(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
         }
         Ok(())
     })?)?;
+
+    t.set("eval", lua.create_function(|lua, source: String| {
+        lua.load(&source).set_name("=engine.eval").eval::<MultiValue>()
+    })?)?;
+
     // engine.read(path) -> string?   Reads a file from the game's files (levels, JSON, ...).
     let s = sh.clone();
     t.set("read", lua.create_function(move |lua, path: String| match s.vfs.read(&path) {

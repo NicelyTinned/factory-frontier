@@ -66,7 +66,6 @@ vsync = true
 
 [android]
 package = "com.whiskerworks.spacecats"
-version_code = 1               # must increase for every store release
 min_sdk = 24
 target_sdk = 35
 orientation = "landscape"      # unspecified | landscape | portrait | sensor
@@ -82,7 +81,7 @@ audio = true                   # open the sound device at startup
   app and read at startup; `engine.config{...}` in `main.luau` still overrides the
   window ones. Scripts can read the identity from `engine.project`
   (`name id version company description`).
-* **Build values** (package id, APK name, version, SDK levels, orientation,
+* **Build values** (package id, APK name, SDK levels, orientation,
   permissions) have to live in `Cargo.toml` because `cargo-apk2` only reads that.
   Run `python3 tools/project.py sync` after editing `project.toml` and it rewrites the
   generated block between the `BEGIN/END GENERATED` markers (nothing else in
@@ -108,7 +107,7 @@ company is set); `--save-dir` still overrides.
 | `fixed_update(dt)` | at `fixed_dt` (default 1/60 s), 0..8 times per frame |
 | `draw()` | every frame, after `update` |
 | `pointer(phase, id, x, y)` | `"down" "move" "up" "cancel"`; mouse is id 0, touches are 1+ |
-| `key(name, down)` | keyboard (desktop) |
+| `key(name, down)` | keyboard and virtual controls |
 | `resize(w, h)` | window size changed (not called while a virtual resolution is active) |
 
 Coordinates are **game units**: logical points (physical pixels / DPI scale),
@@ -133,13 +132,23 @@ desktop, fix the file and press **F5**).
 | `texture_size(tex) -> w, h` | |
 | `sprite(tex, x, y, w, h, color?, rot?, u0?, v0?, u1?, v1?)` | `color` tints. **Swap `u0`/`u1` (or `v0`/`v1`) to mirror**; `Sheet:draw` does this for you |
 | `batch(tex, buffer, count)` | many sprites from a `buffer`, see below |
-| `text(str, x, y, size?, color?)` / `measure(str, size?) -> w, h` | built-in 8x8 font, `\n` supported |
+| `text(str, x, y, size?, color?)` / `measure(str, size?) -> w, h` | built-in 8x8 pixel font, `\n` supported |
+| `font(path) -> font_id` | load a `.ttf` or `.otf` file from the game folder; cached |
+| `text_font(font_id, str, x, y, size?, color?)` / `measure_font(font_id, str, size?) -> w, h` | draw and measure using a loaded font; ASCII glyphs with kerning |
 | `camera(x, y, zoom?)` / `camera_reset()` | world point `x,y` at the centre of the target |
 | `screen_to_world(x, y)` | under the current camera |
 | `rgba(r, g, b, a?)` / `hsv(h, s, v, a?)` | build colours (0-255 / 0-1) |
 | `stats() -> quads, batches, culled` | this frame so far |
 
-Text is sharpest at sizes that are multiples of 8. Off-screen draws are culled
+The built-in font is sharpest at sizes that are multiples of 8. For scalable TrueType/OpenType fonts, add `.ttf` or `.otf` files to your game folder and load them once:
+
+```lua
+local title_font = gfx.font("fonts/Lato-Regular.ttf")
+gfx.text_font(title_font, "hello, mobile!", 12, 12, 30, 0xffffffff)
+local width, height = gfx.measure_font(title_font, "hello, mobile!", 30)
+```
+
+Loaded fonts are rasterized into a GPU atlas and cached. Non-ASCII characters currently use the `?` fallback. `gfx.text` continues to use the tiny built-in pixel font. Off-screen draws are culled
 natively; consecutive draws with the same texture **and GPU state** become one
 draw call.
 
@@ -220,8 +229,51 @@ fx:finish("scanlines", { strength = 0.4 }, 0, 0, W, H)
 ## Other APIs
 
 **`input`**: `pointer_count()`, `pointer(i) -> x, y, id` (1-based),
-`pressed() -> x, y, id`, `mouse() -> x, y` (hover, desktop), `wheel() -> dx, dy`
-(per frame), `key(name)`, `key_pressed(name)`, `key_released(name)`.
+`pressure(i)` (0..1), `pressed([i])` / `released([i]) -> x, y, id`,
+`pressed_count()` / `released_count()`, `pointer_pressed(id)` / `pointer_released(id)`,
+`mouse() -> x, y` (hover, desktop), `wheel() -> dx, dy` (per frame),
+`key(name)`, `key_pressed(name)`, `key_released(name)`, `virtual_key(name, down)`,
+`release_virtual_keys()`.
+
+Text entry uses the device's native input method. On Android, `input.text_start(initial?)`
+opens the software keyboard; `input.text_value()` returns committed text and
+`input.text_preedit()` returns the current IME composition. Use `input.text_stop()`
+to close it, plus `text_active()`, `text_set(value)`, `text_clear()` and
+`text_backspace()` as needed. `text_set` replaces the committed buffer without
+reopening the keyboard.
+IME composition is kept separate until the OS commits it, so predictive text and
+non-Latin keyboards work without treating each key as a character. Text entry is
+available wherever the window backend provides IME support.
+
+**`require("@engine/mobile")`** provides multi-touch controls that feed the same
+key state used by `input` and `InputMap`. Call `controls:update()` once from
+`game.update()` and `controls:draw()` from `game.draw()`:
+
+```lua
+local Mobile = require("@engine/mobile")
+local controls = Mobile.new()
+local stick = controls:joystick(76, 430, 54, { keys = { left = "a", right = "d", up = "w", down = "s" } })
+controls:button(820, 420, 64, 64, "space", "A")
+controls:button(892, 350, 64, 64, "e", "B")
+local game = {}
+
+function game.update(dt)
+    controls:update()
+    local move_x, move_y = stick.axis_x, stick.axis_y -- analog -1..1
+end
+
+function game.draw()
+    controls:draw()
+end
+
+return game
+```
+
+Buttons can be pressed simultaneously, and a joystick can be used with other
+fingers at the same time. Joystick options include `deadzone`, `threshold`,
+`keys` and custom `style` colours. `controls:clear()` releases every virtual key
+owned by that control set. Virtual keys also work on desktop, which makes them
+useful for remappable controls, automation and game UI.
 
 **`storage`** (save games): `get(key) -> string?`, `set(key, string)`,
 `delete(key)`, `keys()`. Keys are `[A-Za-z0-9_.-]` (max 64), values up to 4 MiB,
@@ -303,7 +355,7 @@ local udp = Net.udp()                           -- .port  :send(host, port, s)  
 | `scene` `rooms` `state_machine` | plain-table entities; rooms with create/destroy; simple state machines |
 | `camera` `tilemap` `particles` `path` | camera with follow/shake, tile grids, particle emitters, polylines and followers |
 | `collision` `vec2` `mathx` `color` | rect/circle tests and swept `move_and_collide`; math helpers |
-| `draw` `ui` `debug` `assets` `input_map` | shape helpers, buttons/panels/bars, overlay, cached images/sheets, action bindings |
+| `draw` `ui` `debug` `assets` `input_map` `mobile` | shape helpers, buttons/panels/bars, overlay, cached images/sheets, action bindings, touch controls |
 | `sheet` `tween` `timer` | sprite sheets and animation (`flip_x`/`flip_y`, pingpong), tweens, timers |
 | `json` `framebuffer` `postfx` | JSON, software framebuffer, canvas post effects |
 | `audio` `net` | sound playback with buses and music crossfades; HTTP/TCP/UDP wrappers (see above) |
@@ -318,7 +370,7 @@ local udp = Net.udp()                           -- .port  :send(host, port, s)  
   h, rot, u0, v0, u1, v1` then `u32 color`. See `game/main.luau`.
 * Everything you draw is *recorded* and executed after `draw()` returns. So
   there is no read-back of the GPU: you cannot read canvas pixels in Lua.
-* Not supported: streaming/MP3 audio, text input/IME, gamepads, safe-area insets, premultiplied
+* Not supported: streaming/MP3 audio, gamepads, safe-area insets, premultiplied
   or screen blending, custom vertex shaders, more than 4 shader vec4s.
 * Downscaling a virtual resolution by more than ~2x aliases (no mipmaps).
 

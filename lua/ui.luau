@@ -1,7 +1,7 @@
 --!strict
 -- Immediate-mode UI helpers. Pointer coordinates come from input.pointer()/pressed().
 -- Draw UI with the camera reset (gfx.camera_reset()) so hit tests and draw positions
--- share screen-space coordinates. The native input API has pointer-down but no up event.
+-- share screen-space coordinates. Pointer-down and pointer-up edges are available.
 
 local Collision = require("@engine/collision")
 local UI = {}

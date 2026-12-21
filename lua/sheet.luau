@@ -62,6 +62,7 @@ export type Anim = {
 	update: (self: Anim, dt: number) -> (), reset: (self: Anim) -> (),
 	play: (self: Anim) -> (), pause: (self: Anim) -> (), stop: (self: Anim) -> (),
 	set_fps: (self: Anim, fps: number) -> (),
+	clone: (self: Anim) -> Anim,
 	draw: (self: Anim, sheet: Sheet, x: number, y: number, w: number?, h: number?, color: number?, rot: number?, flip_x: boolean?, flip_y: boolean?) -> (),
 }
 
@@ -132,6 +133,15 @@ end
 function Anim.set_fps(self: Anim, fps: number)
 	assert(fps > 0, "animation fps must be positive")
 	self.fps = fps
+end
+
+function Anim.clone(self: Anim): Anim
+	local copy = Sheet.anim(self.frames, self.fps, self.loop, self.pingpong)
+	copy.time = self.time
+	copy.frame = self.frame
+	copy.done = self.done
+	copy.playing = self.playing
+	return copy
 end
 function Anim.draw(
 	self: Anim, sheet: Sheet, x: number, y: number, w: number?, h: number?,

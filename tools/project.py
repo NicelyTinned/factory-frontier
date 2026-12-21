@@ -40,7 +40,6 @@ DEFAULTS = {
     "window": {"width": 960, "height": 540, "vsync": True},
     "android": {
         "package": "com.example.tinyengine",
-        "version_code": 1,
         "min_sdk": 24,
         "target_sdk": 35,
         "orientation": "unspecified",
@@ -102,7 +101,6 @@ def validate(c: dict) -> None:
     need(isinstance(an["package"], str)
          and re.fullmatch(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", an["package"]),
          "[android] package must be a reverse-DNS id like com.mystudio.mygame (lowercase)")
-    need(isinstance(an["version_code"], int) and an["version_code"] >= 1, "[android] version_code must be an integer >= 1")
     for k in ("min_sdk", "target_sdk"):
         need(isinstance(an[k], int) and 1 <= an[k] <= 99, f"[android] {k} must be an integer")
     need(an["min_sdk"] <= an["target_sdk"], "[android] min_sdk must be <= target_sdk")

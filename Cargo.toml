@@ -22,6 +22,7 @@ default = ["audio-device"]
 audio-device = ["dep:cpal"]
 
 [dependencies]
+ab_glyph = "0.2.33"
 bytemuck = { version = "1", features = ["derive"] }
 # Sound: device output (optional), Ogg Vorbis decoding.
 cpal = { version = "0.15", optional = true }
@@ -69,8 +70,8 @@ codegen-units = 1
 # >>> BEGIN GENERATED from game/project.toml (python3 tools/project.py sync) >>>
 # Do not edit by hand: change game/project.toml and run the sync command.
 [package.metadata.android]
-package = "com.nicelytinned.factfrontier"
-apk_name = "factoryfrontier"
+package = "com.example.tinyengine"
+apk_name = "tinyenginedemo"
 build_targets = ["aarch64-linux-android", "armv7-linux-androideabi"]
 # Luau is C++; its runtime (libc++_shared.so) must ship inside the APK.
 include_cplusplus_shared = true
@@ -79,14 +80,16 @@ include_cplusplus_shared = true
 min_sdk_version = 24
 target_sdk_version = 35
 
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
 [package.metadata.android.application]
-label = "Factory Frontier"
+label = "Tiny Engine Demo"
 theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
 
 [[package.metadata.android.application.activity]]
 name = "android.app.NativeActivity"
 exported = true
-orientation = "landscape"
 
 [[package.metadata.android.application.activity.meta_data]]
 name = "android.app.lib_name"

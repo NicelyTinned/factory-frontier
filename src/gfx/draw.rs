@@ -8,7 +8,7 @@
 //!
 //! Colours are `0xRRGGBBAA` everywhere in the public API.
 
-use super::font::Font;
+use super::font::{Font, RasterFont, RASTER_SIZE};
 use crate::display::Present;
 
 pub const TEX_WHITE: u32 = 0;
@@ -424,6 +424,51 @@ impl DrawList {
             cx += size;
         }
     }
+
+    /// Draws text using a cached TrueType/OpenType font atlas. `y` is the
+    /// top of the text line; `size` is the requested em size in game units.
+    pub fn text_font(&mut self, font: &RasterFont, s: &str, x: f32, y: f32, size: f32, color: u32) {
+        if !(size.is_finite() && size > 0.0) {
+            return;
+        }
+        let scale = size / RASTER_SIZE;
+        let (mut cx, mut cy) = (x, y);
+        let mut previous: Option<usize> = None;
+        for ch in s.chars() {
+            if ch == '\n' {
+                cx = x;
+                cy += font.line_height * scale;
+                previous = None;
+                continue;
+            }
+            if ch == '\t' {
+                cx += font.glyphs[b' ' as usize].advance * scale * 4.0;
+                previous = None;
+                continue;
+            }
+            let (code, glyph) = font.glyph(ch);
+            if let Some(prev) = previous {
+                cx += font.kerning[(prev - 32) * 95 + (code - 32)] * scale;
+            }
+            if glyph.drawable {
+                let baseline = cy + font.ascent * scale;
+                self.quad(
+                    font.texture,
+                    cx + glyph.bearing_x * scale,
+                    baseline + glyph.bearing_y * scale,
+                    glyph.width * scale,
+                    glyph.height * scale,
+                    0.0,
+                    color,
+                    glyph.uv,
+                    KIND_QUAD,
+                    0.0,
+                );
+            }
+            cx += glyph.advance * scale;
+            previous = Some(code);
+        }
+    }
 }
 
 const LINE_HEIGHT: f32 = 1.25;
@@ -454,6 +499,20 @@ mod tests {
     #[test]
     fn instance_is_48_bytes() {
         assert_eq!(std::mem::size_of::<Instance>(), 48);
+    }
+
+    #[test]
+    fn custom_font_text_emits_glyph_quads_and_measures() {
+        let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/game/fonts/Lato-Regular.ttf"));
+        let (data, mut font) = super::super::font::rasterize(bytes).unwrap();
+        assert!(data.width > 0 && data.height > 0);
+        font.texture = 7;
+        let (w, h) = font.measure("AV\nHi", 24.0);
+        assert!(w > 0.0 && h > 24.0);
+        let mut d = dl();
+        d.text_font(&font, "AV", 4.0, 5.0, 24.0, 0xffffffff);
+        assert!(!d.instances.is_empty());
+        assert!(d.batches.iter().all(|b| b.tex == 7));
     }
 
     #[test]

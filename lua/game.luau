@@ -6,12 +6,13 @@ local Timers = require("@engine/timer")
 local Tweens = require("@engine/tween")
 local Camera = require("@engine/camera")
 local Rooms = require("@engine/rooms")
+local Studio = require("@engine/studio")
 
 local Game = {}
 Game.__index = Game
 
 export type Game = typeof(setmetatable({} :: {
-	world: any, timers: any, tweens: any, camera: any, rooms: any,
+	world: any, timers: any, tweens: any, camera: any, rooms: any, studio: any,
 	paused: boolean, time_scale: number, camera_enabled: boolean,
 	_emitters: { any }, on_update: ((number) -> ())?, on_draw_world: (() -> ())?, on_draw_ui: (() -> ())?,
 }, Game))
@@ -19,7 +20,7 @@ export type Game = typeof(setmetatable({} :: {
 function Game.new(): Game
 	return setmetatable({
 		world = World.new(), timers = Timers.new(), tweens = Tweens.new(),
-		camera = Camera.new(), rooms = Rooms.new(),
+		camera = Camera.new(), rooms = Rooms.new(), studio = Studio.new(),
 		paused = false, time_scale = 1, camera_enabled = true,
 		_emitters = {}, on_update = nil, on_draw_world = nil, on_draw_ui = nil,
 	}, Game)
@@ -47,7 +48,23 @@ function Game.instance_create(self: Game, name: string, x: number?, y: number?, 
 end
 
 function Game.instance_destroy(self: Game, instance: any)
-	self.world:destroy(instance)
+	if type(instance) == "table" and type(instance.Destroy) == "function" then
+		instance:Destroy()
+	else
+		self.world:destroy(instance)
+	end
+end
+
+function Game.instance_new(self: Game, class_name: string, properties: any?, parent: any?): any
+	return self.studio:new(class_name, properties, parent or (properties and properties.Parent) or self.studio.Workspace)
+end
+
+function Game.get_service(self: Game, name: string): any
+	return self.studio:GetService(name)
+end
+
+function Game.GetService(self: Game, name: string): any
+	return self.studio:GetService(name)
 end
 
 function Game.alarm(self: Game, delay: number, callback: (any) -> ()): any
@@ -77,10 +94,15 @@ function Game.update(self: Game, raw_dt: number)
 	self.timers:update(dt)
 	self.tweens:update(dt)
 	self.world:update(dt)
+	self.studio:update(dt)
 	self.rooms:update(dt)
 	for _, emitter in self._emitters do emitter:update(dt) end
 	self.camera:update(dt)
 	if self.on_update then self.on_update(dt) end
+end
+
+function Game.set_viewport_size(self: Game, width: number, height: number)
+	self.studio:set_viewport_size(width, height)
 end
 
 function Game.draw(self: Game)
@@ -89,7 +111,9 @@ function Game.draw(self: Game)
 	self.rooms:draw()
 	if self.on_draw_world then self.on_draw_world() end
 	for _, emitter in self._emitters do emitter:draw() end
+	self.studio:draw_world()
 	if self.camera_enabled then self.camera:reset() end
+	self.studio:draw_gui()
 	if self.on_draw_ui then self.on_draw_ui() end
 end
 

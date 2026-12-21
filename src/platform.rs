@@ -13,7 +13,7 @@ use std::{sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ElementState, MouseButton, TouchPhase, WindowEvent},
+    event::{ElementState, Ime, MouseButton, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     window::{Window, WindowId},
@@ -38,6 +38,7 @@ struct App {
     last_frame: Instant,
     mouse: (f32, f32),
     mouse_down: bool,
+    ime_allowed: bool,
     failed: Option<String>,
 }
 
@@ -55,6 +56,7 @@ pub fn run(event_loop: EventLoop<()>, engine: Engine) -> Result<(), String> {
         last_frame: Instant::now(),
         mouse: (0.0, 0.0),
         mouse_down: false,
+        ime_allowed: false,
         failed: None,
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
@@ -155,14 +157,16 @@ impl App {
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
 
-        let (Some(gpu), Some(display)) = (self.gpu.as_mut(), self.display.as_mut()) else { return };
+        if self.gpu.is_none() || self.display.is_none() { return; }
 
         self.engine.frame(dt);
+        self.sync_ime();
         if self.engine.should_quit() {
             event_loop.exit();
             return;
         }
 
+        let (Some(gpu), Some(display)) = (self.gpu.as_mut(), self.display.as_mut()) else { return };
         let shared = self.engine.shared().clone();
         gpu.renderer.upload_pending(&mut shared.assets.borrow_mut());
 
@@ -194,7 +198,31 @@ impl App {
     }
 
     fn pointer(&mut self, phase: Phase, id: u64, px: f64, py: f64, scale: f64) {
-        self.engine.pointer_event(phase, id, (px / scale) as f32, (py / scale) as f32);
+        self.pointer_with_pressure(phase, id, px, py, scale, 1.0);
+    }
+
+    fn pointer_with_pressure(&mut self, phase: Phase, id: u64, px: f64, py: f64, scale: f64, pressure: f32) {
+        self.engine.pointer_event_with_pressure(
+            phase,
+            id,
+            (px / scale) as f32,
+            (py / scale) as f32,
+            pressure,
+        );
+    }
+
+    /// Keep the native input method in sync with the Luau text-input state.
+    /// On Android, enabling IME is what displays the software keyboard.
+    fn sync_ime(&mut self) {
+        let wanted = self.engine.shared().input.borrow().text_active;
+        if wanted != self.ime_allowed {
+            if let Some(display) = &self.display {
+                display.window.set_ime_allowed(wanted);
+                self.ime_allowed = wanted;
+            } else if !wanted {
+                self.ime_allowed = false;
+            }
+        }
     }
 }
 
@@ -214,6 +242,7 @@ impl ApplicationHandler for App {
             return self.fail(event_loop, e);
         }
         self.engine.start();
+        self.sync_ime();
         self.last_frame = Instant::now();
         event_loop.set_control_flow(ControlFlow::Poll);
         if let Some(d) = &self.display {
@@ -224,6 +253,15 @@ impl ApplicationHandler for App {
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
         // Android destroys the native window here; drop surface before window.
         self.engine.shared().audio.borrow().set_suspended(true);
+        {
+            let mut input = self.engine.shared().input.borrow_mut();
+            input.release_all();
+            input.stop_text_input();
+        }
+        if let Some(display) = &self.display {
+            display.window.set_ime_allowed(false);
+        }
+        self.ime_allowed = false;
         self.display = None;
         event_loop.set_control_flow(ControlFlow::Wait);
     }
@@ -257,7 +295,32 @@ impl ApplicationHandler for App {
                     TouchPhase::Cancelled => Phase::Cancel,
                 };
                 // Touch ids start at 0; the mouse owns id 0, so offset touches.
-                self.pointer(phase, t.id + 1, t.location.x, t.location.y, scale);
+                let pressure = t.force.map(|f| f.normalized() as f32).unwrap_or(1.0);
+                self.pointer_with_pressure(phase, t.id + 1, t.location.x, t.location.y, scale, pressure);
+            }
+            WindowEvent::Ime(ime) => {
+                let mut input = self.engine.shared().input.borrow_mut();
+                match ime {
+                    Ime::Enabled => {}
+                    Ime::Preedit(text, _) => input.set_text_preedit(&text),
+                    Ime::Commit(text) => input.commit_text(&text),
+                    Ime::Disabled => input.set_text_preedit(""),
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.mouse_down = false;
+                    let mut input = self.engine.shared().input.borrow_mut();
+                    input.release_all();
+                    input.stop_text_input();
+                    drop(input);
+                    if let Some(display) = &self.display {
+                        display.window.set_ime_allowed(false);
+                    }
+                    self.ime_allowed = false;
+                } else {
+                    self.sync_ime();
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 use winit::event::MouseScrollDelta::{LineDelta, PixelDelta};
@@ -317,8 +380,12 @@ pub fn key_name(code: KeyCode) -> Option<&'static str> {
         ArrowLeft => "left", ArrowRight => "right", ArrowUp => "up", ArrowDown => "down",
         Space => "space", Enter => "enter", Escape => "escape", Tab => "tab", Backspace => "backspace",
         ShiftLeft | ShiftRight => "shift", ControlLeft | ControlRight => "ctrl", AltLeft | AltRight => "alt",
-        F1 => "f1", F2 => "f2", F3 => "f3", F4 => "f4", F6 => "f6", F7 => "f7", F8 => "f8",
+        Home => "home", End => "end", PageUp => "pageup", PageDown => "pagedown", Insert => "insert", Delete => "delete",
+        F1 => "f1", F2 => "f2", F3 => "f3", F4 => "f4", F5 => "f5", F6 => "f6", F7 => "f7", F8 => "f8",
         F9 => "f9", F10 => "f10", F11 => "f11", F12 => "f12",
+        Minus => "minus", Equal => "equal", BracketLeft => "bracketleft", BracketRight => "bracketright",
+        Backslash => "backslash", Semicolon => "semicolon", Quote => "apostrophe", Backquote => "backquote",
+        Comma => "comma", Period => "period", Slash => "slash",
         _ => return None,
     })
 }

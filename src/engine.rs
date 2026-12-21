@@ -129,7 +129,13 @@ impl Engine {
     /// Discards the VM and restarts the game (textures are kept).
     pub fn reload(&mut self) {
         log::info!("reloading scripts");
-        self.shared.input.borrow_mut().events.clear();
+        {
+            let mut input = self.shared.input.borrow_mut();
+            input.release_all();
+            input.events.clear();
+            input.end_frame();
+            input.stop_text_input();
+        }
         // Sockets and sounds belong to the old VM: release them.
         self.shared.net.borrow_mut().close_all();
         self.shared.audio.borrow().mixer().stop_all(None);
@@ -142,8 +148,13 @@ impl Engine {
     /// Pointer event in window coordinates (logical points); mapped into game
     /// coordinates when a virtual resolution is active.
     pub fn pointer_event(&mut self, phase: Phase, id: u64, x: f32, y: f32) {
+        self.pointer_event_with_pressure(phase, id, x, y, 1.0);
+    }
+
+    /// Pointer event with normalized contact pressure (0..1). Mouse input uses 1.
+    pub fn pointer_event_with_pressure(&mut self, phase: Phase, id: u64, x: f32, y: f32, pressure: f32) {
         let (x, y) = self.to_view(x, y);
-        self.shared.input.borrow_mut().pointer_event(phase, id, x, y);
+        self.shared.input.borrow_mut().pointer_event_with_pressure(phase, id, x, y, pressure);
     }
 
     /// Mouse hover position in window coordinates (logical points).

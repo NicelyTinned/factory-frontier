@@ -2012,6 +2012,7 @@ dependencies = [
 name = "tiny-engine"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "android_logger",
  "bytemuck",
  "env_logger",

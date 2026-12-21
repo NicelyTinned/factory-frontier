@@ -7,10 +7,10 @@ local Sheet = require("@engine/sheet")
 local Assets = {}
 Assets.__index = Assets
 
-export type Assets = typeof(setmetatable({} :: { _images: { [string]: number }, _sheets: { [string]: any } }, Assets))
+export type Assets = typeof(setmetatable({} :: { _images: { [string]: number }, _sheets: { [string]: any }, _fonts: { [string]: number } }, Assets))
 
 function Assets.new(): Assets
-	return setmetatable({ _images = {}, _sheets = {} }, Assets)
+	return setmetatable({ _images = {}, _sheets = {}, _fonts = {} }, Assets)
 end
 
 local function key(path: string, filter: string?): string
@@ -36,9 +36,18 @@ function Assets.sheet(self: Assets, path: string, frame_w: number, frame_h: numb
 	return sheet
 end
 
+function Assets.font(self: Assets, path: string): number
+	local cached = self._fonts[path]
+	if cached ~= nil then return cached end
+	local font = gfx.font(path)
+	self._fonts[path] = font
+	return font
+end
+
 function Assets.clear(self: Assets)
 	table.clear(self._images)
 	table.clear(self._sheets)
+	table.clear(self._fonts)
 end
 
 function Assets.count(self: Assets): (number, number)

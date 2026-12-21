@@ -50,17 +50,18 @@ function Tilemap.clear(self: Tilemap)
 	self:fill(nil)
 end
 
-function Tilemap.draw(self: Tilemap, x: number?, y: number?)
+function Tilemap.draw(self: Tilemap, x: number?, y: number?, color: number?, scale_x: number?, scale_y: number?)
 	if not self.visible then return end
 	local ox, oy = self.x + (x or 0), self.y + (y or 0)
-	local fw, fh = self.sheet.fw, self.sheet.fh
+	local sx, sy = scale_x or 1, scale_y or 1
+	local fw, fh = self.sheet.fw * sx, self.sheet.fh * sy
 	local cells = self.cells
 	for cy = 1, self.rows do
 		local row = (cy - 1) * self.cols
 		for cx = 1, self.cols do
 			local tile = cells[row + cx]
 			if tile ~= 0 then
-				self.sheet:draw(tile - 1, ox + (cx - 1) * fw, oy + (cy - 1) * fh)
+				self.sheet:draw(tile - 1, ox + (cx - 1) * fw, oy + (cy - 1) * fh, fw, fh, color)
 			end
 		end
 	end

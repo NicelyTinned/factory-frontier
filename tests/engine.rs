@@ -206,6 +206,29 @@ fn gfx_records_expected_geometry() {
 }
 
 #[test]
+fn scalable_font_api_loads_caches_draws_and_measures() {
+    let font = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/game/fonts/Lato-Regular.ttf")).to_vec();
+    let mut e = Engine::new(Vfs::memory([
+        ("main.luau", r#"
+            local font = gfx.font("fonts/Lato-Regular.ttf")
+            assert(font == gfx.font("fonts/Lato-Regular.ttf"), "font paths are cached")
+            local w, h = gfx.measure_font(font, "Hello AV", 24)
+            assert(w > 0 and h > 0)
+            assert(not pcall(gfx.text_font, 999, "bad", 0, 0, 16, 0xffffffff))
+            return { draw = function() gfx.text_font(font, "Hello AV", 4, 5, 24, 0xffffffff) end }
+        "#.as_bytes().to_vec()),
+        ("fonts/Lato-Regular.ttf", font),
+    ]));
+    e.set_window(200.0, 100.0, 1.0);
+    e.start();
+    step(&mut e, 1);
+    assert!(e.error().is_none(), "{:?}", e.error());
+    let d = e.shared().draw.borrow();
+    assert!(!d.instances.is_empty());
+    assert!(d.batches.iter().all(|b| b.tex >= 2));
+}
+
+#[test]
 fn batch_matches_per_call_sprites() {
     let mut e = engine_with(
         r#"
@@ -307,6 +330,128 @@ fn input_polling_and_events() {
     e.pointer_event(Phase::Down, 3, 10.0, 20.0);
     e.key_event("space", true);
     step(&mut e, 2);
+    assert!(e.error().is_none(), "{:?}", e.error());
+}
+
+#[test]
+fn mobile_text_input_and_virtual_keyboard_api() {
+    let mut e = engine_with(
+        r#"
+        local game = {}
+        function game.load()
+            input.text_start("hello")
+            input.virtual_key("space", true)
+            assert(input.text_active())
+            assert(input.key("space") and input.key_pressed("space"))
+        end
+        function game.update()
+            if time.frame() == 1 then
+                assert(input.text_value() == "hello")
+                assert(input.text_preedit() == "compose")
+            elseif time.frame() == 2 then
+                assert(input.text_value() == "hello🙂")
+                assert(input.text_preedit() == "")
+                input.text_set("edited")
+                assert(input.text_value() == "edited")
+                input.text_backspace()
+                assert(input.text_value() == "edite")
+                input.virtual_key("space", false)
+                assert(input.key_released("space"))
+                input.text_clear()
+                assert(input.text_value() == "")
+                input.text_stop()
+                assert(not input.text_active())
+            end
+        end
+        return game
+        "#,
+        &[],
+    );
+    e.set_window(100.0, 100.0, 1.0);
+    e.start();
+    {
+        let mut input = e.shared().input.borrow_mut();
+        input.set_text_preedit("compose");
+    }
+    step(&mut e, 1);
+    e.shared().input.borrow_mut().commit_text("🙂");
+    step(&mut e, 1);
+    assert!(e.error().is_none(), "{:?}", e.error());
+}
+
+#[test]
+fn multitouch_edges_and_pressure_are_available_to_luau() {
+    let mut e = engine_with(
+        r#"
+        local game = {}
+        function game.update()
+            if time.frame() == 1 then
+                assert(input.pointer_count() == 2)
+                assert(input.pressed_count() == 2)
+                local x, y, id = input.pressed(1)
+                assert(x == 10 and y == 20 and id == 4)
+                assert(input.pointer_pressed(4) and input.pointer_pressed(5))
+                assert(math.abs(input.pressure(1) - 0.35) < 0.001)
+            elseif time.frame() == 2 then
+                assert(input.pointer_count() == 1)
+                assert(input.released_count() == 1)
+                local x, y, id = input.released(1)
+                assert(x == 12 and y == 22 and id == 4)
+                assert(input.pointer_released(4))
+            end
+        end
+        return game
+        "#,
+        &[],
+    );
+    e.set_window(100.0, 100.0, 1.0);
+    e.start();
+    e.pointer_event_with_pressure(Phase::Down, 4, 10.0, 20.0, 0.35);
+    e.pointer_event(Phase::Down, 5, 30.0, 40.0);
+    step(&mut e, 1);
+    e.pointer_event(Phase::Up, 4, 12.0, 22.0);
+    step(&mut e, 1);
+    assert!(e.error().is_none(), "{:?}", e.error());
+}
+
+#[test]
+fn mobile_touch_controls_drive_the_same_key_map_as_desktop() {
+    let mut e = engine_with(
+        r#"
+        local Mobile = require("@engine/mobile")
+        local probe = require("probe")
+        local controls = Mobile.new()
+        controls:button(0, 0, 40, 40, "space", "A")
+        controls:joystick(100, 50, 40, { keys = { left = "a", right = "d" } })
+        local game = {}
+        function game.update()
+            controls:update()
+            probe.jump = input.key("space")
+            probe.left = input.key("a")
+            probe.jump_pressed = input.key_pressed("space")
+        end
+        function game.draw() controls:draw() end
+        return game
+        "#,
+        &[("probe.luau", "return {}")],
+    );
+    e.set_window(200.0, 100.0, 1.0);
+    e.start();
+    e.pointer_event(Phase::Down, 7, 10.0, 10.0);
+    e.pointer_event(Phase::Down, 8, 75.0, 50.0);
+    step(&mut e, 1);
+    let (jump, left, pressed): (bool, bool, bool) = e.script().eval(
+        "local p = require('probe'); return p.jump, p.left, p.jump_pressed",
+    ).unwrap();
+    assert!(jump && left && pressed, "jump={jump}, left={left}, pressed={pressed}");
+
+    e.pointer_event(Phase::Up, 7, 10.0, 10.0);
+    e.pointer_event(Phase::Up, 8, 75.0, 50.0);
+    step(&mut e, 1);
+    let (jump, left): (bool, bool) = e.script().eval(
+        "local p = require('probe'); return p.jump, p.left",
+    ).unwrap();
+    assert!(!jump && !left, "virtual controls did not release their keys");
     assert!(e.error().is_none(), "{:?}", e.error());
 }
 

@@ -2,9 +2,9 @@
 [app]
 name = "Factory Frontier"
 id = "factoryfrontier"
-version = "1.4.0"
+version = "0.1.0"
 company = "NicelyTinned"
-description = "A factory builder with item and fluid pipes, directed pole power, and a starter progression."
+description = "Mini project for once"
 
 [window]
 width = 960

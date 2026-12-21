@@ -83,11 +83,14 @@ function Particles.update(self: Emitter, dt: number)
 	for i = write + 1, #list do list[i] = nil end
 end
 
-function Particles.draw(self: Emitter)
+function Particles.draw(self: Emitter, opacity: number?)
+	local alpha = math.max(0, math.min(1, opacity or 1))
 	for _, p in self.particles do
 		local t = 1 - p.life / p.max_life
 		local size = p.size + (p.size_end - p.size) * t
 		local color = Color.lerp(p.color, p.color_end, t)
+		local r, g, b, a = Color.unpack(color)
+		color = Color.rgba(r, g, b, a * alpha)
 		if p.shape == "rect" then
 			gfx.rect(p.x - size * 0.5, p.y - size * 0.5, size, size, color, p.rotation)
 		else

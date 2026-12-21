@@ -28,6 +28,7 @@ class ProjectTests(unittest.TestCase):
             '[app]\nversion = "1.0"',
             '[android]\npackage = "nodots"',
             '[android]\npackage = "Com.Upper.case"',
+            '[android]\nversion_code = 7',
             '[android]\nmin_sdk = 30\ntarget_sdk = 24',
             '[android]\norientation = "sideways"',
             '[android]\ntargets = []',
@@ -43,7 +44,7 @@ class ProjectTests(unittest.TestCase):
     def test_generated_block_is_valid_toml_and_reflects_config(self):
         c = load_text(
             '[app]\nname = "Space \\"Cats\\""\nid = "space_cats"\nversion = "2.0.1"\n'
-            '[android]\npackage = "com.whisker.cats"\nversion_code = 7\norientation = "landscape"\n'
+            '[android]\npackage = "com.whisker.cats"\norientation = "landscape"\n'
             '[permissions]\nnetwork = true\nextra = ["android.permission.VIBRATE"]\n'
         )
         base = '[package]\nname = "t"\nversion = "0.1.0"\n'
@@ -51,6 +52,8 @@ class ProjectTests(unittest.TestCase):
         meta = tomllib.loads(out)["package"]["metadata"]["android"]
         self.assertEqual(meta["package"], "com.whisker.cats")
         self.assertEqual(meta["apk_name"], "space_cats")
+        self.assertNotIn("version_code", meta)
+        self.assertNotIn("version_name", meta)
         self.assertEqual(meta["application"]["label"], 'Space "Cats"')
         self.assertEqual(meta["application"]["activity"][0]["orientation"], "landscape")
         self.assertEqual([p["name"] for p in meta["uses_permission"]],
