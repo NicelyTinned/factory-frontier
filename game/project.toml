@@ -13,7 +13,6 @@ vsync = true
 
 [android]
 package = "com.nicelytinned.factoryfrontier"
-version_code = 7
 min_sdk = 24
 target_sdk = 35
 orientation = "landscape"
